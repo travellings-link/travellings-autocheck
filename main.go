@@ -10,12 +10,14 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"travellings-bot-go/check"
 	"travellings-bot-go/crawl"
 	"travellings-bot-go/db"
 	"travellings-bot-go/internal/feishu"
+	"travellings-bot-go/internal/maintainer"
 	"travellings-bot-go/internal/report"
 	"travellings-bot-go/internal/ui"
 	"travellings-bot-go/pipeline"
@@ -49,10 +51,12 @@ func main() {
 	root.AddCommand(masterCmd())
 	root.AddCommand(workerCmd())
 
-	// ^C 不直接退出：先把取消信号传进管线，让它停下来、把已判定的站点整理成报告。
-	// 第一次 ^C 触发取消；若管线在收尾阶段再次按下，signal.NotifyContext 的行为
-	// 是第二次直接按默认处理退出——这正是需要的「先礼后兵」。
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	// ^C / SIGTERM 都不直接退出：先把取消信号传进管线，让它停下来、把已判定的站点整理成报告。
+	// 第一次信号触发取消；若在收尾阶段再来一次，signal.NotifyContext 的行为是第二次
+	// 直接按默认处理退出——这正是需要的「先礼后兵」。
+	//
+	// SIGTERM 必须一起接：systemd（尤其 Type=notify 的 stop/restart）发的是 TERM 不是 INT。
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := root.ExecuteContext(ctx); err != nil {
 		os.Exit(1)
@@ -192,11 +196,12 @@ func setupLog(verbose bool) *zerolog.Logger {
 	// 未配置 --log-file 时退回 stderr（人读格式），保证无文件时仍可用。
 	l := zerolog.New(logWriter(cfgLogFile)).With().Timestamp().Logger().Level(lvl)
 	log = l
-	pipeline.SetLogger(l) // 管线内部（抓取/渲染/判定）的 debug 也走同一出口
-	crawl.SetLogger(l)    // crawl 包（CDP 回退等告警）也走同一出口
-	feishu.SetLogger(l)   // 跳过通知的 Debug 也走同一出口
-	report.SetLogger(l)   // 轮末闸门/写回的日志（RUN 占比、已写回）也走同一出口
-	worker.SetLogger(l)   // worker 模式：逐条回传的 Debug 走同一出口（-v 可见每条 RPC）
+	pipeline.SetLogger(l)   // 管线内部（抓取/渲染/判定）的 debug 也走同一出口
+	crawl.SetLogger(l)      // crawl 包（CDP 回退等告警）也走同一出口
+	feishu.SetLogger(l)     // 跳过通知的 Debug 也走同一出口
+	maintainer.SetLogger(l) // 不可信结果的 Issue 推送（跳过/失败）也走同一出口
+	report.SetLogger(l)     // 轮末闸门/写回的日志（RUN 占比、已写回）也走同一出口
+	worker.SetLogger(l)     // worker 模式：逐条回传的 Debug 走同一出口（-v 可见每条 RPC）
 
 	// 接管标准库 log：net/http 等库在内部直接 log.Printf 写 os.Stderr
 	// （如 transport.go 的 "Unsolicited response received on idle HTTP channel"），
@@ -448,7 +453,9 @@ func runOnce(ctx context.Context, cfg runConfig) error {
 	}
 	// 轮末写库：limit 旁路/占比闸门/写回全在 report.FinishRound——与 bot master 共用
 	// 同一实现（D1，旁路逻辑不再两份），调用方只做通知与错误上抛。
-	written, ferr := report.FinishRound(d, verdicts, cfg.MinPct, cfg.Limit)
+	// 单机路径只发飞书，不接 GitHub Issue 推送（那条线只在 master 接），
+	// 所以合格率不需要往下传。
+	written, _, ferr := report.FinishRound(d, verdicts, cfg.MinPct, cfg.Limit)
 	if ferr != nil {
 		notify(false)
 		return fmt.Errorf("write verdicts: %w", ferr)

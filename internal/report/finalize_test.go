@@ -49,7 +49,7 @@ func TestFinalizeWritesAndSkipsIgnored(t *testing.T) {
 		{SiteID: 3, Status: check.Run}, // 人工 WAIT 站，本轮判 RUN → 应写 RUN
 		{SiteID: 4, Status: check.Error, InfraErr: "cdp down"},
 	}
-	written, err := Finalize(d, vs, 50)
+	written, _, err := Finalize(d, vs, 50)
 	if err != nil {
 		t.Fatalf("finalize: %v", err)
 	}
@@ -76,7 +76,7 @@ func TestFinalizeGateDropsRound(t *testing.T) {
 		{SiteID: 3, Status: check.Lost},
 		{SiteID: 4, Status: check.Lost},
 	}
-	written, err := Finalize(d, vs, 50)
+	written, _, err := Finalize(d, vs, 50)
 	if err != nil || written {
 		t.Fatalf("RUN 占比 25%% < 50 应丢弃: written=%v err=%v", written, err)
 	}

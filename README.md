@@ -295,6 +295,7 @@ WantedBy=timers.target
 DB_DRIVER=mysql
 DB_DSN=user:pass@tcp(127.0.0.1:3306)/dbname  # 按需调整
 FEISHU_WEBHOOK=https://open.feishu.cn/open-apis/bot/v2/hook/xxxx  # 可选，留空则跳过通知
+MS_TOKEN=换成长随机串  # 主从模式才需要：与该轮 master 的 --token 一致
 ```
 
 ```sh
@@ -321,8 +322,9 @@ journalctl -u autocheck.service -u obscura.service
 1. **集群里必须至少有一台带 `--browser-workers` 的 worker。** SPA 站 HTTP 初审判 LOST 后会
    escalate 进 Browser 队列等渲染；纯 HTTP 集群遇到一个 SPA 站就永远凑不齐收口条件，
    本轮挂到 systemd `TimeoutStartSec` 才作废。
-2. **worker unit 千万别设 `TimeoutStartSec`。** worker 起来先无限重试等 master 上线（D8），
-   被 systemd 掐死就永远连不上（deploy/ms-worker.service 里有注释）。
+2. **worker unit 必须显式 `TimeoutStartSec=infinity`。** worker 起来先无限重试等 master 上线（D8），
+   在那之前发不出 `READY=1`；`Type=notify` 下这个超时默认只有 90 秒，按默认值配就等于
+   「master 晚起一分半，worker 被 systemd 掐死，然后永远连不上」。
 
 `/etc/ms-master.env`（DB 凭据只在 master 侧）：
 
@@ -331,11 +333,129 @@ DB_DRIVER=mysql
 DB_DSN=user:pass@tcp(127.0.0.1:3306)/dbname
 MS_TOKEN=换成长随机串            # master --token 与所有 worker --token 用同一个
 FEISHU_WEBHOOK=https://open.feishu.cn/open-apis/bot/v2/hook/xxxx  # 可选，通知仍只在 master 轮末发
+
+# 可选：把本轮判为 IGNORE（结果不可信）的站点推给主要维护者（轮末统一推）。
+# 不超过 20 条按站点开 Issue（已开过就在原 Issue 里追加评论），超过则只开一张系统异常单。
+# 留空任何一项 = 整体跳过。
+GITHUB_MAINTAINER=octocat        # 主要维护者的 GitHub 登录名：新开 Issue 直接指派给他
+GITHUB_APP_ID=123456             # 有组织权限的 GitHub App
+GITHUB_APP_INSTALLATION_ID=12345678
+GITHUB_APP_PRIVATE_KEY=/etc/ms-master-app.pem  # 直接写 PEM 内容也可以，但不能跨行塞进 env
+GITHUB_REPO=travellings-link/travellings-autocheck  # 可选，留空即本仓库
 ```
 
-unit 文件在 `deploy/`：`ms-cdp.service`（worker 机的 CDP 后端）+`ms-master.service/.timer`
-（timer 调起、跑完即退，`TimeoutStartSec` 兜底 = D12「进程级时限交 systemd」）+
-`ms-worker.service/.timer`。master 机：
+`MS_DRY_RUN=1` 同样有效：给 systemd 拉起的一次性演练用。unit 的 `ExecStart` 里写死了 `--write`，
+想临时 dry-run 又不想改 unit，只能走环境变量——优先级高于 `--write`。
+演练轮**只是不把判定写回库**：飞书通知照发，不可信结果的 Issue 也照开（演练轮跑出来的不可信结果一样要人排查）。
+
+不可信结果（`InfraErr` 工具链故障 / `NavTimeout` 导航超时）按契约不进库，此前只能翻日志找。
+配上上述变量后，master 在**轮末**把本轮全部不可信结果一次性交给推送逻辑：master 只把终判追加进
+内存切片（无锁竞争、不做网络 IO，因为它被持锁的终结路径调用），`Close` 时才真正发请求。
+轮末而不是逐条，是为了让「一轮」成为判定单位——阈值与合格率都只有看完整轮才成立。
+
+**阈值 20 条**是信号质量的闸门：
+
+- **不超过 20 条**：逐站开单。这是「个别站点存疑」的正常模式，人去核站点。
+  每站一个 Issue，标题带站点 ID（`[巡查] #123 站名 结果不可信`）作为去重锚点，打上仓库已有的
+  `低置信度` 标签；正文含站点、ID、地址、判定、阶段、不可信原因与证据原文，并给出对应排查方向。
+  同一站点再不可信时不新开单，只在原单下留言。
+- **超过 20 条**：不再逐站开单——一轮几十条 IGNORE 说明**管线坏了**，不是几十个站点同时坏。
+  此时只开一张系统异常单（标题 `[巡查] 系统异常 · ignore-flood`，打 `系统异常` 标签），
+  正文给出本轮条数与阈值、前 5 条样例站点。同一类告警在 open 期间只留一张单，后续轮次往里留言，
+  否则一次持续故障会变成每天一张新单。
+
+**合格率过低**同样按「整轮不可信」处理：本轮因合格率闸门被丢弃（`--limit` 轮不算）时，
+开一张 `[巡查] 系统异常 · low-pass-rate` 的单，写明实际合格率与阈值。逐站的单看不出这件事，
+只有轮末的总量才看得出。
+
+推送失败只记日志，不影响巡查结论。GitHub App 需要的仓库权限：**Issues: Read and write**
+（读 open Issue 去重、建单、留言）。`GITHUB_MAINTAINER` 填的账号必须是该仓库的协作者，
+否则指派会被 GitHub 以 422 拒绝——这时程序降级为「不指派照常开单」并记一条告警，
+宁可少个指派也不丢单。
+
+**多节点一次部署**（仓库根的 `deploy-all.ps1`，给 Windows 开发机用）：本地交叉编译、
+按每台 `uname -m` 自动选 amd64/arm64/armv7 产物，先传临时文件、sha256 校验通过再原子
+rename——断线不会留下半截二进制。节点清单写在脚本顶部的 `$Master` 与 `$Hosts` 里
+（systemd unit 已在运维侧配好，脚本不碰）。
+
+需要本机有 `go`、`ssh`/`scp`（Windows 10+ 自带 OpenSSH 客户端）、`git`（取版本号），
+远端能免密 ssh。
+
+```powershell
+.\deploy-all.ps1              # 只换二进制（下次 timer 触发即生效）
+.\deploy-all.ps1 -Plan        # 纯预演：只打印会做什么，不动任何节点
+.\deploy-all.ps1 -Start       # 换完按序起一轮：先 master，再其余节点
+.\deploy-all.ps1 -DryRun      # 同上，但 master 以演练模式跑：不写库（Issue/通知照发）
+```
+
+`--dry-run` 不是「只打印计划」：它照样部署、照样起一轮，只是让 tvhk 的 master 带 `MS_DRY_RUN=1`。
+做法是临时挂一个 `automaster.service.d/90-dry-run.conf` drop-in（systemd 不继承 `systemctl set-environment`
+设的值，`PassEnvironment` 是唯一显式通道），起完立刻撤；`trap EXIT` 兜住异常退出。
+残留一份的后果是下一轮定时任务也不写库，所以撤离确认失败会明确告警。
+
+单台失败不中断其余节点，末尾逐台列出成功/失败并以非零退出码收场。
+
+### systemd 用 `Type=notify` 而不是 `Type=oneshot`
+
+`oneshot` 下 `systemctl start` 要等**整轮**跑完才返回，`--start` 只能盲等超时；改 `notify` 后
+进程真正就绪（master 已 listen 且清单灌完、worker 已成功拉到一个任务）才发 `READY=1`，
+`systemctl start` 立刻返回，后续步骤可以放心串行。
+
+```ini
+[Service]
+Type=notify
+EnvironmentFile=/etc/ms-master.env
+ExecStart=/usr/local/bin/bot master --listen 127.0.0.1:9500 --write --driver mysql --log-file "/root/travellings-ms-master.log"
+TimeoutStartSec=600
+```
+
+就绪点选得保守：master 在 `net.Listen` 成功、任务清单灌完、gRPC 注册之后才报（提前报会让
+「先 master 后 worker」的顺序失去意义）；worker 在**第一次成功 Pull** 之后才报，而不是 exec 完就报——
+那时 master 可能还没起。非 systemd 拉起时 `NOTIFY_SOCKET` 为空，`sd_notify` 直接跳过，
+单机命令行用法不受影响。
+
+**从 `oneshot` 迁过来，除了 `Type=` 还有三处要一起处理**，漏掉任何一条都会变成「没报错、也没跑」：
+
+1. **删掉 `RemainAfterExit=yes`**（如果原 unit 写了）。`oneshot` 下它让跑完的服务显示成
+   `active (exited)`，看着像成功；`notify` 下进程退出后 systemd 本就该记成 inactive，
+   留着的 `RemainAfterExit=yes` 会把服务钉死在 `active`——下一轮 timer 的 `systemctl start`
+   看到「已 active」直接返回成功，**整轮静默不跑**，journal 里一个字都没有。
+2. **`TimeoutStartSec` 要显式给**。`oneshot` 的默认是 `infinity`，`notify` 走
+   `DefaultTimeoutStartSec`（发行版通常 90s）。master 给 `600` 容忍灌清单抖动；
+   worker 必须 `infinity`（见坑②）。
+3. **`ExecStart` 只能留一条**。`oneshot` 允许多条 `ExecStart` 顺序执行，其他类型只允许一条，
+   有多条会在 `daemon-reload` 时报 `more than one ExecStart=`。需要前置动作就用 `ExecStartPre=`。
+
+`NotifyAccess` 用默认 `main` 即可——`ExecStart` 直接起 `/usr/local/bin/bot`，`READY=1` 由主进程发。
+若哪天包了一层 shell（`ExecStart=/bin/sh -c "..."`），报文来自子进程，必须改成 `NotifyAccess=all`，
+否则 systemd 直接丢弃它、然后按超时判失败。timer 和 Obscura 那个 `oneshot` 单元都不用动。
+
+**`TimeoutStartSec` 的语义要看清，别按 `oneshot` 的经验照搬**：它只约束「多久没等到
+`READY=1` 就判启动失败」，进入 running 之后不再管整轮跑多久（这是 `Type=notify` 相对
+`Type=oneshot` 的关键差别：`oneshot` 下它约束整轮，且默认是 `infinity`；`notify` 下
+默认只有 90 秒）。所以：
+
+- **master**：就绪不依赖 worker（listen 即就绪），默认值其实够用；显式给 `600` 是为了容忍
+  灌清单与建连的抖动。
+- **worker**：必须显式 `TimeoutStartSec=infinity`。它要先无限重试等 master 上线（坑②），
+  没等到就永远发不出 `READY=1`——留着默认 90 秒就等于「master 晚起 91 秒，worker 被 systemd 掐死」。
+
+worker 一侧只需改类型与超时，其余不变（`MS_TOKEN` 必须在 `/etc/autocheck.env` 里——
+`ms-master.env` 只存在于 master 机）：
+
+```ini
+[Service]
+Type=notify
+EnvironmentFile=/etc/autocheck.env
+ExecStart=/usr/local/bin/bot worker --master ms.internal:9500 --token "$MS_TOKEN" --http-workers 20 --browser-workers 4
+# 关键：master 没上线就一直等，不设超时（见上方坑②）
+TimeoutStartSec=infinity
+```
+
+停止（`systemctl stop/restart`）发的是 `SIGTERM`，程序已一并接管，与 `^C` 同样走「先取消、
+让管线把已判定的站点收尾成报告」；`TimeoutStopSec` 按收尾需要给足（建议 ≥ 300s）。
+
+master 机：
 
 ```sh
 systemctl daemon-reload
@@ -356,10 +476,15 @@ bot worker --master ms.internal:9500 --token "$MS_TOKEN" \
 RUN 占比闸门、`InfraErr/NavTimeout` 不写库）与单机逐条一致。
 
 **对照回归**（上线前必跑一次）：主从与单机对同一份清单应产出逐站一致的判定。
-固化成脚本 `deploy/regress.sh`（起 master→等就绪→放一台 both worker→等收口→单机重跑→逐站 diff）：
+手工跑一遍即可——起 master → 等就绪 → 放一台 both worker → 等收口 → 单机重跑 → 逐站 diff：
 
 ```sh
-MS_TOKEN=xxx BOT=./bot ./deploy/regress.sh 50
+# 1) master（另开一个终端，--from-api 免配 DB）
+MS_TOKEN=xxx ./bot master --listen 127.0.0.1:9500 --from-api --limit 50
+# 2) worker：务必带 --browser-workers，纯 HTTP worker 会让 SPA 站永不收口（坑①）
+MS_TOKEN=xxx ./bot worker --master 127.0.0.1:9500 --http-workers 4 --browser-workers 2
+# 3) 单机重跑同一份清单，逐站比对 JSON 输出
+./bot run --from-api --limit 50 --format json > single.json
 ```
 
 依赖：能访问 api.travellings.cn（\`--from-api\` 免配 DB）、有可回退的无头 Chrome、jq。
@@ -395,7 +520,9 @@ internal/report 巡查结果多出口：人读报表 / 逐站 JSON / 写库更�
 internal/feishu 飞书交互卡片构建与 webhook 发送
 main.go     cobra 命令入口（run/check/master/worker）
 flags.go    各子命令的全部参数定义
-deploy/     主从 systemd unit 样板
+internal/sdnotify  systemd Type=notify 协议（READY=1）
+internal/maintainer  不可信结果 → GitHub Issue（流式、按站点去重）
+deploy-all.ps1        多节点交叉编译 + 分发 + 按序启动（Windows 开发机）
 ```
 
 ## 关于贡献

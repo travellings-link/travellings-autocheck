@@ -92,6 +92,12 @@ type Round struct {
 
 	onClose    func() // 收口回调（见 OnClose）
 	closeFired bool   // 回调只触发一次
+
+	// onVerdict 在**每个终判产生时**同步回调（见 SetOnVerdict）。不可信结果的
+	// Issue 推送靠它做流式：不等整轮收口、不攒批，判一条推一条。
+	// 走同步回调而不是另起协程：钩子只是把值塞进推送队列（可能阻塞等待），
+	// 由背压自然限速，避免全站崩掉时开出一堆 goroutine。调用方须不持 r.mu 做慢活。
+	onVerdict func(*mspb.Verdict)
 }
 
 // NewRound 建一轮：seed 灌入 HTTP 待派发队列（本轮清单，D13 只走 DB / M1 支持 --from-api）。
@@ -120,6 +126,19 @@ func NewRound(token string, seed []*mspb.Task, batch int) *Round {
 // OnClose 在收口瞬间触发一次（M2 在此接闸门→写库→通知；须 NewRound 后、Serve 前设置；
 // 回调在独立 goroutine 执行，不持 r.mu）。
 func (r *Round) OnClose(f func()) { r.onClose = f }
+
+// emitLocked 把刚产生的终判交给 onVerdict；调用方须持锁。
+// 回调只许投递到队列（见 SetOnVerdict），所以这里不会拖住锁。
+func (r *Round) emitLocked(v *mspb.Verdict) {
+	if r.onVerdict != nil {
+		r.onVerdict(v)
+	}
+}
+
+// SetOnVerdict 注册「每产生一个终判」的回调（M2 的流式通知接点）。
+// 须 NewRound 后、Serve 前设置。回调在持锁路径里被调用，实现方必须快速返回：
+// 只许投递到有背压的队列，不许在回调里做网络 IO。
+func (r *Round) SetOnVerdict(f func(*mspb.Verdict)) { r.onVerdict = f }
 
 // SetHTTPRetries 设 HTTP 腿 ERROR/TIMEOUT 重派预算（--http-retries；基准对齐单机设 0）。
 // 负数忽略；须在 Serve 前调用（与 SetLease 同族配置 setter，初始化期无并发）。
@@ -313,6 +332,7 @@ func (r *Round) Report(ctx context.Context, req *mspb.ReportRequest) (*mspb.Repo
 		}
 		r.responded++ // 预算耗尽：按 IGNORE 终结（M2 起不写库）
 		r.final = append(r.final, v)
+		r.emitLocked(v)
 		return &mspb.ReportResponse{Action: r.assignOrDoneLocked()}, nil
 	}
 
@@ -334,6 +354,7 @@ func (r *Round) Report(ctx context.Context, req *mspb.ReportRequest) (*mspb.Repo
 	// 其余（RUN / LOST 终判 / 裸 HTTP 码 / 预算耗尽的 ERROR/TIMEOUT）→ 终结。
 	r.responded++
 	r.final = append(r.final, v)
+	r.emitLocked(v)
 	return &mspb.ReportResponse{Action: r.assignOrDoneLocked()}, nil
 }
 
@@ -370,13 +391,15 @@ func (r *Round) Reclaim(now time.Time) int {
 			if lane == 1 {
 				st = check.JS
 			}
-			r.final = append(r.final, &mspb.Verdict{
+			v := &mspb.Verdict{
 				SiteId: id, Name: s.name, Url: s.url,
 				Status: string(check.Error), Stage: string(st),
 				Evidence: "lease timeout: worker 领走后未响应",
 				InfraErr: "lease timeout: worker 领走后未响应",
-			})
+			}
+			r.final = append(r.final, v)
 			r.responded++
+			r.emitLocked(v)
 		} else {
 			r.enqueueLocked(lane, &mspb.Task{Id: id, Url: s.url, Name: s.name})
 		}
@@ -451,16 +474,22 @@ func (r *Round) ToVerdicts() []pipeline.Verdict {
 	defer r.mu.Unlock()
 	out := make([]pipeline.Verdict, 0, len(r.final))
 	for _, v := range r.final {
-		out = append(out, pipeline.Verdict{
-			SiteID:     int(v.GetSiteId()),
-			Name:       v.GetName(),
-			URL:        v.GetUrl(),
-			Status:     check.Verdict(v.GetStatus()),
-			Stage:      check.Stage(v.GetStage()),
-			Evidence:   v.GetEvidence(),
-			InfraErr:   v.GetInfraErr(),
-			NavTimeout: v.GetNavTimeout(),
-		})
+		out = append(out, ToPipelineVerdict(v))
 	}
 	return out
+}
+
+// ToPipelineVerdict 单条搬运 proto→pipeline.Verdict。流式通知（SetOnVerdict）
+// 与轮末快照共用同一份字段映射，避免两边各写一份、日后字段漂移。
+func ToPipelineVerdict(v *mspb.Verdict) pipeline.Verdict {
+	return pipeline.Verdict{
+		SiteID:     int(v.GetSiteId()),
+		Name:       v.GetName(),
+		URL:        v.GetUrl(),
+		Status:     check.Verdict(v.GetStatus()),
+		Stage:      check.Stage(v.GetStage()),
+		Evidence:   v.GetEvidence(),
+		InfraErr:   v.GetInfraErr(),
+		NavTimeout: v.GetNavTimeout(),
+	}
 }

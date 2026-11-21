@@ -33,6 +33,15 @@ var pkglog = zerolog.Nop()
 // SetLogger 让调用方把配置好的 logger 传进来，逐条回传的 Debug 才落对出口。
 func SetLogger(l zerolog.Logger) { pkglog = l }
 
+// readyFn 由命令层注入：worker 第一次成功 Pull 时调用（systemd Type=notify 的 READY=1）。
+// 包内不直接依赖 sdnotify，测试与其他调用方无需感知 systemd。
+var readyFn = func() {}
+
+// SetReadyFunc 注册「真正连上 master」的回调；须在 RunOnce 前设置。
+func SetReadyFunc(f func()) { readyFn = f }
+
+func markReady() { readyFn() }
+
 // Options 是 worker 拉流参数（对齐 MS_TASK §6 命令面）。
 type Options struct {
 	Master         string // host:port，worker 主动连入（NAT 友好）
@@ -108,6 +117,8 @@ func run(ctx context.Context, cli mspb.CheckClient, o Options) (int, error) {
 		errs []error
 	)
 	var sentinel atomic.Bool
+	// 两腿各自可能先成功，READY=1 只发一次；markReady 由命令层注入（见 SetReadyFunc）。
+	var readyOnce sync.Once
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -211,6 +222,10 @@ func run(ctx context.Context, cli mspb.CheckClient, o Options) (int, error) {
 					}
 					return
 				}
+				// 第一次成功 Pull = 真的连上且 token 通过：此时才回 READY=1。
+				// 进程 exec 完就报就绪是假就绪——那时 master 可能还没起，systemd
+				// 却已经把下一步（巡起别的节点）放行了。
+				readyOnce.Do(func() { markReady() })
 				if pr.GetAction() == mspb.Action_ROUND_DONE {
 					sentinel.Store(true) // D7：本轮结束
 					cancel()

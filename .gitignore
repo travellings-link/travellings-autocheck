@@ -45,3 +45,6 @@ autocheck-report.card
 
 # 主从改造任务书：本地协作草稿，不入库
 /MS_TASK.md
+
+# 部署节点清单：机器名/内网地址是运维侧配置，只入库模板
+/hosts.txt

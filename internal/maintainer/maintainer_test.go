@@ -1,0 +1,313 @@
+package maintainer
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"travellings-bot-go/check"
+	"travellings-bot-go/pipeline"
+)
+
+const testKeyPEMHead = "PRIVATE KEY"
+
+// testKey 生成一把临时 RSA 私钥并编码成 PEM：真签 JWT 才证明认证链路成立。
+func testKey(t *testing.T) string {
+	t.Helper()
+	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("生成测试私钥: %v", err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(k)
+	if err != nil {
+		t.Fatalf("编码 PKCS#8: %v", err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: testKeyPEMHead, Bytes: der}))
+}
+
+// pushAll 是测试的统一入口：起 Pusher、灌入所有终判、Close 等冲刷完。
+// 生产路径正是这样用的——master 逐条 Push，退出前 Close 保证最后几条不丢。
+func pushAll(t *testing.T, cfg Config, vs []pipeline.Verdict) {
+	t.Helper()
+	p := NewPusher(context.Background(), cfg)
+	for _, v := range vs {
+		p.Push(v)
+	}
+	p.Close()
+}
+
+// 未配置（尤其缺主要维护者）必须一个请求都不发——跳过不是失败，巡查照常。
+func TestSkipWhenNotConfigured(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatalf("未配置却发了请求: %s %s", r.Method, r.URL.Path)
+	}))
+	defer srv.Close()
+	oldBase := apiBase
+	apiBase = srv.URL
+	defer func() { apiBase = oldBase }()
+
+	vs := []pipeline.Verdict{{SiteID: 1, Status: check.Error, InfraErr: "attach cdp"}}
+	for _, cfg := range []Config{
+		{},
+		{AppID: "1", PrivateKey: "x", InstallationID: "2"},        // 缺 Maintainer
+		{Maintainer: "who", PrivateKey: "x", InstallationID: "2"}, // 缺 AppID
+	} {
+		pushAll(t, cfg, vs) // 不应 panic，也不应发请求
+	}
+}
+
+// 端到端：签 JWT 换 token → 搜 open Issue → 已存在则留言、不存在则开单。
+func TestPushCommentsExistingAndCreatesMissing(t *testing.T) {
+	pemStr := testKey(t)
+	var mu sync.Mutex
+	var created []map[string]any
+	var comments []string
+	var searched bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+				t.Errorf("换 token 必须带 App JWT，得到 %q", r.Header.Get("Authorization"))
+			}
+			fmt.Fprint(w, "{\"token\":\"inst-token\",\"expires_at\":\"2099-01-01T00:00:00Z\"}")
+		case r.URL.Path == "/search/issues":
+			searched = true
+			if got := r.URL.Query().Get("q"); !strings.Contains(got, "is:open") {
+				t.Errorf("搜索条件必须限定 open，得到 %q", got)
+			}
+			// 8 号站已有 open 单；顺带塞一个标题里恰好出现 #8 但前缀不是锚点的干扰项。
+			fmt.Fprint(w, "{\"items\":[{\"number\":77,\"title\":\"[巡查] #8 ex8 结果不可信\"},{\"number\":88,\"title\":\"修复 #8 的问题\"}]}")
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/issues/77/comments"):
+			var body struct {
+				Body string `json:"body"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			comments = append(comments, body.Body)
+			fmt.Fprint(w, "{\"id\":1}")
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/issues":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			created = append(created, body)
+			fmt.Fprint(w, "{\"number\":99}")
+		default:
+			t.Errorf("未预期的请求: %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	oldBase := apiBase
+	apiBase = srv.URL
+	defer func() { apiBase = oldBase }()
+
+	cfg := Config{AppID: "123", PrivateKey: pemStr, InstallationID: "42", Repo: "owner/repo", Maintainer: "alice"}
+	pushAll(t, cfg, []pipeline.Verdict{
+		{SiteID: 8, Name: "ex8", URL: "https://ex8.example", Status: check.Error, Stage: check.JS, InfraErr: "attach cdp: connection refused", Evidence: "attach cdp: connection refused"},
+		{SiteID: 9, Name: "ex9", URL: "https://ex9.example", Status: check.Timeout, NavTimeout: "nav timeout", Evidence: "nav timeout after 30s"},
+		{SiteID: 10, Name: "ok", URL: "https://ok.example", Status: check.Run}, // 可信，不该出现在 Issue 里
+	})
+
+	if !searched {
+		t.Fatal("必须先搜 open Issue 才能决定开单还是留言")
+	}
+	if len(comments) != 1 {
+		t.Fatalf("应只有 1 条留言，得到 %d", len(comments))
+	}
+	// 留言必须带全排查要素：站点、ID、不可信原因。
+	for _, want := range []string{"ex8", "8", "工具链故障", "attach cdp"} {
+		if !strings.Contains(comments[0], want) {
+			t.Fatalf("留言缺 %q: %s", want, comments[0])
+		}
+	}
+	if len(created) != 1 {
+		t.Fatalf("应只新建 1 条 Issue，得到 %d", len(created))
+	}
+	title, _ := created[0]["title"].(string)
+	if !strings.Contains(title, "#9") {
+		t.Fatalf("新 Issue 标题须含站点 ID #9，得到 %q", title)
+	}
+	body, _ := created[0]["body"].(string)
+	for _, want := range []string{"ex9", "站点导航超时", "nav timeout"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("新 Issue 正文缺 %q: %s", want, body)
+		}
+	}
+	// 新建必须打上「低置信度」标签，否则列表里筛不出来。
+	if labels, _ := created[0]["labels"].([]any); len(labels) != 1 || labels[0] != labelLowConfidence {
+		t.Fatalf("新 Issue 必须带 %q 标签，得到 %v", labelLowConfidence, created[0]["labels"])
+	}
+	// 指派走 API 字段，正文不 @人：@ 是噪声，assignees 才能追踪归属。
+	if assignees, _ := created[0]["assignees"].([]any); len(assignees) != 1 || assignees[0] != "alice" {
+		t.Fatalf("新 Issue 必须指派给主要维护者，得到 %v", created[0]["assignees"])
+	}
+	if strings.Contains(body, "@alice") {
+		t.Fatal("正文不该 @主要维护者（指派已由 assignees 完成）")
+	}
+	// 可信站点不许进 Issue。
+	if strings.Contains(title, "#10") || strings.Contains(body, "ok.example") {
+		t.Fatal("可信站点不该出现在 Issue 里")
+	}
+}
+
+// 超过阈值就不再逐站开单：改为一张「系统异常」。
+//
+// 阈值存在的理由是信号质量：一轮几十条 IGNORE 说明管线坏了，逐站开单会把仓库
+// 刷成一片、把真正要看的那条淹没。这里钉死边界——超一条就切换模式。
+func TestPushOverLimitSendsSystemAlert(t *testing.T) {
+	pemStr := testKey(t)
+	var mu sync.Mutex
+	newN := 0
+	var title, body string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			fmt.Fprint(w, "{\"token\":\"t\",\"expires_at\":\"2099-01-01T00:00:00Z\"}")
+		case r.URL.Path == "/search/issues":
+			fmt.Fprint(w, "{\"items\":[]}")
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/issues"):
+			newN++
+			var req map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			title, _ = req["title"].(string)
+			body, _ = req["body"].(string)
+			if labels, _ := req["labels"].([]any); len(labels) != 1 || labels[0] != labelSystemError {
+				t.Errorf("系统异常单必须打「%s」标签，得到 %v", labelSystemError, req["labels"])
+			}
+			fmt.Fprintf(w, "{\"number\":%d}", newN)
+		default:
+			t.Errorf("未预期的请求: %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	oldBase := apiBase
+	apiBase = srv.URL
+	defer func() { apiBase = oldBase }()
+
+	const n = ignorePerRoundLimit + 1
+	vs := make([]pipeline.Verdict, 0, n)
+	for i := 0; i < n; i++ {
+		vs = append(vs, pipeline.Verdict{SiteID: i + 1, Name: "x", URL: "https://x", Status: check.Error, InfraErr: "attach cdp"})
+	}
+	cfg := Config{AppID: "1", PrivateKey: pemStr, InstallationID: "42", Repo: "owner/repo", Maintainer: "alice"}
+	pushAll(t, cfg, vs)
+
+	if newN != 1 {
+		t.Fatalf("超过阈值应只开 1 张系统异常单，实际开了 %d 张", newN)
+	}
+	if !strings.Contains(title, "系统异常") {
+		t.Fatalf("超限时开出的单必须标明系统异常，得到 %q", title)
+	}
+	if !strings.Contains(body, "超过阈值") {
+		t.Fatalf("正文要说清是爆量而非个别站点，得到 %q", body)
+	}
+}
+
+// 阈值以内仍然逐站开单：这是「个别站点存疑」的正常工作模式，不能被阈值误伤。
+func TestPushWithinLimitOpensPerSite(t *testing.T) {
+	pemStr := testKey(t)
+	var mu sync.Mutex
+	newN := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			fmt.Fprint(w, "{\"token\":\"t\",\"expires_at\":\"2099-01-01T00:00:00Z\"}")
+		case r.URL.Path == "/search/issues":
+			fmt.Fprint(w, "{\"items\":[]}")
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/issues"):
+			newN++
+			fmt.Fprintf(w, "{\"number\":%d}", newN)
+		default:
+			t.Errorf("未预期的请求: %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	oldBase := apiBase
+	apiBase = srv.URL
+	defer func() { apiBase = oldBase }()
+
+	vs := make([]pipeline.Verdict, 0, ignorePerRoundLimit)
+	for i := 0; i < ignorePerRoundLimit; i++ {
+		vs = append(vs, pipeline.Verdict{SiteID: i + 1, Name: "x", URL: "https://x", Status: check.Error, InfraErr: "attach cdp"})
+	}
+	cfg := Config{AppID: "1", PrivateKey: pemStr, InstallationID: "42", Repo: "owner/repo", Maintainer: "alice"}
+	pushAll(t, cfg, vs)
+	// 恰好等于阈值：仍属「个别站点存疑」，必须逐站开单。
+	if newN != ignorePerRoundLimit {
+		t.Fatalf("恰好 %d 条（不超阈值）应逐站开单，实际开了 %d 张", ignorePerRoundLimit, newN)
+	}
+}
+
+// 维护者不是仓库协作者时 GitHub 回 422：不能因此丢单，降级为不指派重开。
+func TestCreateFallsBackWhenAssignRejected(t *testing.T) {
+	pemStr := testKey(t)
+	var mu sync.Mutex
+	var attempts []map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			fmt.Fprint(w, "{\"token\":\"t\",\"expires_at\":\"2099-01-01T00:00:00Z\"}")
+		case r.URL.Path == "/search/issues":
+			fmt.Fprint(w, "{\"items\":[]}")
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/issues"):
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			attempts = append(attempts, body)
+			if _, has := body["assignees"]; has {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				fmt.Fprint(w, "{\"message\":\"Validation Failed\",\"errors\":[{\"field\":\"assignees\"}]}")
+				return
+			}
+			fmt.Fprint(w, "{\"number\":7}")
+		default:
+			t.Errorf("未预期的请求: %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	oldBase := apiBase
+	apiBase = srv.URL
+	defer func() { apiBase = oldBase }()
+
+	cfg := Config{AppID: "1", PrivateKey: pemStr, InstallationID: "42", Repo: "owner/repo", Maintainer: "not-a-collaborator"}
+	pushAll(t, cfg, []pipeline.Verdict{{SiteID: 3, Name: "ex3", URL: "https://ex3", Status: check.Error, InfraErr: "attach cdp"}})
+
+	if len(attempts) != 2 {
+		t.Fatalf("应重试一次（指派被拒后降级重开），得到 %d 次请求", len(attempts))
+	}
+	for _, k := range []string{"assignees", "labels"} {
+		if _, has := attempts[1][k]; has {
+			t.Fatalf("降级重开必须去掉 %s", k)
+		}
+	}
+}
+
+// 私钥既接受 PEM 内容，也接受文件路径。
+func TestLoadKeyFromPathAndContent(t *testing.T) {
+	pemStr := testKey(t)
+	if _, err := loadKey(pemStr); err != nil {
+		t.Fatalf("PEM 内容应被接受: %v", err)
+	}
+	if _, err := loadKey("/nonexistent/key.pem"); err == nil {
+		t.Fatal("不存在的路径必须报错")
+	}
+	if _, err := loadKey("not a pem"); err == nil {
+		t.Fatal("非 PEM 必须报错")
+	}
+}

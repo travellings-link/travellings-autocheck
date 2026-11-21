@@ -1,0 +1,15 @@
+# 部署节点清单参考：deploy-all.ps1 顶部的 $Hosts / $Master 就填这些机器名。
+# 复制成同目录的 hosts.txt 后使用（两个文件都别提交，这是运维侧配置）。
+# 每行一个 host，可写 user@host 或 host:port 形式；# 之后是注释。
+
+# —— master：DB 凭据在这台，轮末推送 Issue 的 GITHUB_APP_* 也在这台 ——
+ms-master.internal
+
+# —— worker：混合架构无妨，脚本按每台 uname -m 自动选产物 ——
+# amd64 节点
+ms-w1.internal
+ms-w2.internal
+# arm64 节点（如树莓派 4/5 跑 64 位系统）
+#ms-w3-arm64.internal
+# 32 位 armv7 节点（树莓派 3/4 跑 32 位系统）
+#ms-w4-armv7.internal

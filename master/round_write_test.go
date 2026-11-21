@@ -59,7 +59,7 @@ func TestRoundWritesBackEnd(t *testing.T) {
 	}
 
 	// 全量轮（limit=0）走占比闸门：2 站 1 RUN = 50% ≥ 50 → 写库。
-	written, ferr := report.FinishRound(d, vs, 50, 0)
+	written, _, ferr := report.FinishRound(d, vs, 50, 0)
 	if ferr != nil || !written {
 		t.Fatalf("应过闸门写库: written=%v err=%v", written, ferr)
 	}

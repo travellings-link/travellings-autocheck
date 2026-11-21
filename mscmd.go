@@ -14,7 +14,9 @@ import (
 	"travellings-bot-go/crawl"
 	"travellings-bot-go/db"
 	"travellings-bot-go/internal/feishu"
+	"travellings-bot-go/internal/maintainer"
 	"travellings-bot-go/internal/report"
+	"travellings-bot-go/internal/sdnotify"
 	"travellings-bot-go/master"
 	"travellings-bot-go/pipeline"
 	mspb "travellings-bot-go/proto/mspb"
@@ -92,6 +94,11 @@ func loadMasterTasks(ctx context.Context, c masterConfig) (*gorm.DB, []*mspb.Tas
 	return d, tasks, nil
 }
 
+// dryRunFromEnv 判定 MS_DRY_RUN 是否要求演练。
+// 拉起来的机器上，单位文件里写死了 --write；想临时不写库只能靠环境变量翻盘。
+// 空值与 "0" 视为关闭——运维写 MS_DRY_RUN=0 时的心智是「关掉」，不该反过来变演练。
+func dryRunFromEnv(v string) bool { return v != "" && v != "0" }
+
 // masterCmd：开 gRPC 服务、灌本轮清单、等 worker 拉取，收口后走轮末闸门写库+通知+哨兵。
 // 清单来源：默认 DB（30 天豁免）/ --from-api（本地测试）；写库复用 report.FinishRound（与 bot run 同一实现）。
 func masterCmd() *cobra.Command {
@@ -103,6 +110,15 @@ func masterCmd() *cobra.Command {
 			ctx := cmd.Context()
 			if c.Token == "" {
 				return fmt.Errorf("--token 必填：worker 凭共享 token 接入（v1 无 TLS，仅限内网/隧道）")
+			}
+			// MS_DRY_RUN=1：给 systemd 拉起的一次性演练用。
+			// unit 的 ExecStart 里写死了 --write，想临时 dry-run 又不能改 unit，
+			// 只能走环境变量——systemd 不继承 manager 环境，靠临时 drop-in 注入
+			// （deploy-all.ps1 -DryRun 做的就是这件事）。
+			// 与 --dry-run 同一语义：强制不写库，优先级高于 --write。
+			if v := os.Getenv("MS_DRY_RUN"); dryRunFromEnv(v) {
+				c.DryRun = true
+				log.Info().Str("MS_DRY_RUN", v).Msg("演练模式：强制 dry-run，本轮不写库")
 			}
 			d, tasks, err := loadMasterTasks(ctx, c)
 			if err != nil {
@@ -138,6 +154,15 @@ func masterCmd() *cobra.Command {
 			round.SetHTTPRetries(c.HTTPRetries) // 0 → HTTP 腿零重试，与 bot run 语义逐条等价（基准）
 
 			// 三行进度（爬取/渲染/所有任务）复用 run 的同一组件；仅 TTY 且非 -v 生效。
+			// 不可信结果推到主要维护者：Push 只把终判攒进内存切片（无 IO，因为
+			// 它被持锁的终结路径调用），轮末 Close 才按阈值决定逐站开单还是一张系统异常单。
+			// dry-run 照样推：dry-run 只表示不把判定写回库，飞书通知本就照发，
+			// 排查用的 Issue 更没有理由少开——演练轮产出的不可信结果同样值得人看。
+			// 未配置时返回 nil，Push/Close 对 nil 安全——接线无需再做开关判断。
+			pusher := maintainer.NewPusher(ctx, maintainer.FromEnv())
+			defer pusher.Close()
+			round.SetOnVerdict(func(v *mspb.Verdict) { pusher.Push(master.ToPipelineVerdict(v)) })
+
 			prog := newMasterProgress(round.Snapshot, verbose)
 			progStop := make(chan struct{})
 			prog.Start(progStop)
@@ -190,6 +215,11 @@ func masterCmd() *cobra.Command {
 				Dur("lease_http", httpLease).Dur("lease_browser", brLease).
 				Bool("from_api", c.FromAPI).Bool("dry_run", c.DryRun || !c.Write).
 				Msg("master 已就绪")
+			// systemd Type=notify：此刻 gRPC 已在 listen、清单已灌完，是真正的就绪点。
+			// 提前报就绪会让 deploy 脚本的「先 master 后 worker」顺序失去意义。
+			if err := sdnotify.Ready(); err != nil {
+				log.Warn().Err(err).Msg("sd_notify READY=1 失败（非 systemd 拉起可忽略）")
+			}
 			err = srv.Serve(lis)
 			stopProg()
 			elapsed := time.Since(t0)
@@ -227,10 +257,15 @@ func masterCmd() *cobra.Command {
 				notifyFeishuMaster(ctx, vs, elapsed, false)
 				return fmt.Errorf("内部错误：写库路径无数据库连接（FromAPI=%v）", c.FromAPI)
 			}
-			written, ferr := report.FinishRound(d, vs, c.MinPct, c.Limit)
+			written, pct, ferr := report.FinishRound(d, vs, c.MinPct, c.Limit)
 			if ferr != nil {
 				notifyFeishuMaster(ctx, vs, elapsed, false)
 				return fmt.Errorf("write verdicts: %w", ferr)
+			}
+			// 合格率不足 = 整轮被闸门丢弃，这是「管线坏了」级别的信号，
+			// 逐站的不可信单看不出来，必须单独告警。--limit 轮 pct 恒为 0，据此跳过。
+			if !written && pct > 0 && pct < c.MinPct {
+				pusher.AlertRate(pct, c.MinPct, len(vs))
 			}
 			notifyFeishuMaster(ctx, vs, elapsed, written)
 			return err
@@ -265,6 +300,12 @@ func workerCmd() *cobra.Command {
 				crawl.SetConnCount(conns)
 				defer crawl.CloseBrowser()
 			}
+			// 首次真正连上 master 才报就绪：systemd Type=notify 的 READY=1。
+			worker.SetReadyFunc(func() {
+				if err := sdnotify.Ready(); err != nil {
+					log.Warn().Err(err).Msg("sd_notify READY=1 失败（非 systemd 拉起可忽略）")
+				}
+			})
 			backoff := time.Second
 			for {
 				n, err := worker.RunOnce(ctx, worker.Options{
