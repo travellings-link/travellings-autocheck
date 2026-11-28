@@ -25,7 +25,7 @@ func ExtractLinks(base string, html string) []string {
 		if sel == "" {
 			sel = m[3]
 		}
-		raw := htmlUnescapeMinimal(sel)
+		raw := cleanURL(htmlUnescapeMinimal(sel))
 		if raw == "" || strings.HasPrefix(raw, "#") || strings.HasPrefix(raw, "javascript:") {
 			continue
 		}
@@ -39,6 +39,31 @@ func ExtractLinks(base string, html string) []string {
 		out = append(out, bu.ResolveReference(ru).String())
 	}
 	return out
+}
+
+// cleanURL 按 WHATWG URL 解析器的预处理规则归一化 HTML 里取到的 URL 文本：
+// 去掉首尾的 C0 控制符与空格，并删除任意位置的 TAB/LF/CR。
+//
+// 为什么要对齐浏览器而不是「更严格」：这些串是站长写在页面里的，访客点它
+// 时浏览器就是这么解析的。线上 #281(blog.nosecurity.cn) 写的是
+// href="https://travellings.link "，url.Parse 报 invalid character " " in
+// host name 把整条丢掉，raw 阶段于是每轮稳定误判 LOST 并升级到 js——
+// 而访客点下去一切正常。判 LOST 的语义是「入口已不存在」，不能因为我们的
+// 解析器比浏览器挑剔就把好站判死。
+//
+// 注意不能用 strings.TrimSpace：它把 NBSP 等 Unicode 空白也剥掉，而浏览器
+// 对 NBSP 直接判非法（实测 new URL 传入带 U+00A0 的串抛 Invalid URL）。
+// 严格对齐的边界才既不过严也不过松。
+func cleanURL(s string) string {
+	s = strings.TrimFunc(s, func(r rune) bool { return r <= ' ' }) // C0 控制符 + 空格
+	// 用码点而非字符字面量：0x09/0x0a/0x0d 就是 TAB/LF/CR。
+	s = strings.Map(func(r rune) rune {
+		if r == 0x09 || r == 0x0a || r == 0x0d {
+			return -1
+		}
+		return r
+	}, s)
+	return s
 }
 
 func htmlUnescapeMinimal(s string) string {

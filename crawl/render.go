@@ -13,6 +13,7 @@ import (
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/remote"
@@ -221,39 +222,79 @@ func Rendered(ctx context.Context, cdpURL, urlstr string, settle time.Duration, 
 	stopNav := context.AfterFunc(ctx, cancelNav)
 	defer stopNav()
 
-	// 等页面 load 完成再判定：这是**刻意**的。
-	// 若不等待，SPA 站会在内容挂载前就被判成 LOST——把好站误判成坏站，
-	// 这个代价远高于多花几秒（误判会写进线上 status，影响 API 与其他成员站）。
-	// 状态码语义保留：403 挑战页必须记 403，WAIT 过滤与 API 展示依赖它。
-	resp, err := chromedp.Run(navCtx, chromedp.NavigateResponse(urlstr))
+	// 只等导航**发起**，不等 load。load 是"最慢子资源决定"的终态：第三方
+	// 脚本/CDN 挂住就能把几秒拖成几十秒（实测 blog.nosecurity.cn 内容 585ms
+	// 已可见、load 10606ms；www.nas666.com 231ms vs 22183ms）。等 load 会把
+	// 站点侧完全正常的慢资源记成我们自己的 navigate 超时，进而错判成站点
+	// TIMEOUT 并开"不可信"单——这正是 #281 等一批 issue 的来源。
+	//
+	// 内容是否挂载由下面的 settle 轮询负责，那才是"命中即返"的本体；SPA 站
+	// 照样会在轮询窗口内被等到，不会因为不等 load 就被误判 LOST。
+	//
+	// 这里不能用 chromedp.Navigate/NavigateResponse——它们内建 waitLoad，
+	// 只有未导出的 navigate() 不等待，所以直接发 CDP Page.navigate。
+	//
+	// 状态码不再取：raw 阶段非 2xx 一律终判、绝不升级（check/match.go:173），
+	// 能走到 js 的站 raw 已经是 2xx；且两阶段 UA/Referer 完全相同
+	// （fetch.go:75-76 与 render.go:215-219），浏览器不会给出另一个答案。
+	nav, err := chromedp.Call(navCtx, page.Navigate, page.NavigateParams{URL: urlstr})
 	if err != nil {
 		return p, fmt.Errorf("navigate: %w", err)
 	}
-	p.Status = 200
-	if resp != nil {
-		p.Status = int(resp.Status)
+	if nav.ErrorText != "" {
+		// 与旧路径同一种错误类型：LoadError 的文本会被 IsSiteNavTimeout
+		// 照旧归类，DNS/证书/连接拒绝的分流语义不变。
+		return p, fmt.Errorf("navigate: %w", &chromedp.LoadError{ErrorText: nav.ErrorText})
 	}
+	p.Status = 200
 
-	// 轮询只取 links + 当前 URL：这两者便宜，且能覆盖绝大多数判定。
+	// 轮询只取 links/location/readyState：都便宜，且能覆盖绝大多数判定。
 	// 整页 HTML 最贵（可能几百 KB），只有 links 全部落空、需要走 specialCases
 	// 签名匹配时才取一次——而 MatchTravellings 本身也是先 Links 后 HTML。
 	deadline := time.After(settle)
 	tick := time.NewTicker(300 * time.Millisecond)
 	defer tick.Stop()
 
-	// oneShot 一次往返同时取 links 与 location，避免两次独立 CDP 往返。
+	// oneShot 一次往返同时取 links/location/readyState，避免多次独立 CDP 往返。
 	type snapshot struct {
 		Links []string `json:"links"`
 		Loc   string   `json:"loc"`
+		Ready string   `json:"ready"`
 	}
-	const snapJS = `({links: [...document.querySelectorAll('a[href]')].map(a=>a.href), loc: location.href})`
+	const snapJS = `({links: [...document.querySelectorAll('a[href]')].map(a=>a.href), loc: location.href, ready: document.readyState})`
 
+	// settle 只是「找入口的耐心」：窗口内命中就立刻返回（快站/SPA 都不空等）。
+	//
+	// loaded 记录本次渲染是否**曾经**看到 load 完成（readyState=complete）。
+	// 这是「没找到入口」与「页面怎么都没加载完」的分界：前者是站点真实结论
+	// （LOST，会写库），后者说明我们还不知道答案，只能记 TIMEOUT/不写库。
+	// 旧实现靠 navigate 阻塞等 load 天然区分——等到 load 就说明加载完了；
+	// 现在导航立即返回，必须自己看 readyState 补回这个语义。
+	//
+	// 窗口结束仍未命中时，**不能**就此下结论——「没找到」和「还没加载完」
+	// 完全是两件事。所以窗口过后若文档尚未 complete，继续等 load 完成
+	// （这就是旧实现靠 navigate 阻塞等 load 换来的那个语义，现在自己补回），
+	// 上限是 navCtx 的 settle+35s。只有等到那时仍不 complete 才算真超时，
+	// 此时结论确实是「未知」，走 TIMEOUT（不写库）而不是硬判 LOST。
+	loaded := false
+	// finish 收尾：补一次 HTML 让 specialCases 签名匹配生效，留作证据。
+	finish := func() (check.Page, error) {
+		p.HTML = grabOuterHTML(navCtx)
+		return p, nil
+	}
 	for {
 		snap, errS := chromedp.Run(navCtx, chromedp.Evaluate[snapshot](snapJS))
 		if errS == nil {
 			p.Links = snap.Links
 			if snap.Loc != "" {
 				p.FinalURL = snap.Loc
+			}
+			if snap.Ready == "complete" {
+				loaded = true
+				// 加载已完成且窗口已过：可以下结论了，不必等到 navCtx 耗尽。
+				if deadline == nil {
+					return finish()
+				}
 			}
 			// 命中即返；此处不需要 HTML，省掉最贵的那次往返。
 			if hit != nil && hit(p) {
@@ -262,18 +303,33 @@ func Rendered(ctx context.Context, cdpURL, urlstr string, settle time.Duration, 
 		}
 		select {
 		case <-deadline:
-			// 轮询结束仍未命中：补取一次 HTML，让 specialCases 签名匹配能生效，
-			// 同时把页面内容留作证据（failedReason）。
-			if html, errH := chromedp.Run(navCtx,
-				chromedp.Evaluate[string]("document.documentElement.outerHTML")); errH == nil {
-				p.HTML = html
+			// 命中窗口结束：已加载完整 → 确实没有入口，判 LOST；
+			// 尚未加载完 → 继续等 load（deadline 置 nil 后只剩 tick 与 navCtx）。
+			if loaded {
+				return finish()
 			}
-			return p, nil
+			deadline = nil
 		case <-tick.C:
 		case <-navCtx.Done():
-			return p, navCtx.Err()
+			// 到预算上限仍未加载完：结论未知，按超时上报（不写库）。
+			if !loaded {
+				return p, fmt.Errorf("navigate: %w (page never reached load)",
+					navCtx.Err())
+			}
+			return finish()
 		}
 	}
+}
+
+// grabOuterHTML 取当前页面的 outerHTML。失败返回空串：留证是为排查，
+// 取不到不该把整条判定带崩。
+func grabOuterHTML(ctx context.Context) string {
+	html, err := chromedp.Run(ctx, chromedp.Evaluate[string]("document.documentElement.outerHTML"))
+	if err != nil {
+		log.Debug().Err(err).Msg("取 DOM 失败")
+		return ""
+	}
+	return html
 }
 
 // log 由 SetLogger 注入；crawl 包自身不配置日志输出。
