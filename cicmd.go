@@ -42,17 +42,27 @@ type ciOutput struct {
 	Results map[string]ciItem `json:"results"`
 }
 
+// ciBrowserSkipped 是没有启动浏览器时 browserCheck 的取值。
+//
+// 为什么不拿 raw 的结论顶上：那会让评论里出现"浏览器模拟检查：403"，
+// 读者会以为浏览器真的验过一遍。实际根本没起浏览器——非 2xx 由 raw 终判
+// 不升级（同一台服务器同一份证书，换客户端结论不会变，白烧一腿而已）。
+// 没跑就写 SKIP，让人一眼看出这一腿的结论是"未执行"而不是"已通过/已失败"。
+const ciBrowserSkipped = "SKIP"
+
 // ciItemFrom 把一次判定映射成 CI 的单项结构。纯函数，便于单测。
 //
 // bot 的口径：只有非 RUN 才给 failedReason，RUN 时该字段是 null。
-// 它那两个字段本来是「axios 腿」和「浏览器腿」各跑一次的产物；我们用一次
-// 两阶段判定同时喂两边——raw 的结论给 axiosCheck，最终结论给 browserCheck。
-// 与 bot 的唯一差别：bot 无论 raw 结论如何都会再起浏览器，我们对非 2xx 终判
-// 不升级（同一台服务器同一份证书，换客户端不会变），省掉白烧的那一腿。
+// 它那两个字段本来是「axios 腿」和「浏览器腿」各跑一次的产物，这里照同一语义：
+//   - axiosCheck   = HTTP 抓取腿的结论（raw），总是有值；
+//   - browserCheck = 浏览器腿的结论，只有真的升级渲染过才有值，否则 SKIP。
 func ciItemFrom(ev pipeline.EvalResult) ciItem {
 	item := ciItem{
 		AxiosCheck:   ciAxiosCheck{Status: string(ev.Raw.Verdict)},
 		BrowserCheck: ciBrowserCheck{Status: string(ev.Verdict.Status)},
+	}
+	if ev.Stage != check.JS {
+		item.BrowserCheck.Status = ciBrowserSkipped
 	}
 	if ev.Raw.Verdict != check.Run && ev.Raw.Evidence != "" {
 		reason := ev.Raw.Evidence

@@ -11,13 +11,19 @@ import (
 // ci 子命令的输出是 travellings 仓 issue-open.yml 的输入契约：形状一旦变了，
 // CI 那边的评论模板就会读到 undefined。这里把字段名和语义钉住。
 func TestCIItemFrom(t *testing.T) {
-	run := pipeline.EvalResult{
+	// raw 直接命中、没起浏览器：browserCheck 必须如实写 SKIP。
+	// 拿 raw 的 RUN 顶上去会让人以为浏览器验过一遍，实际没跑。
+	rawHit := pipeline.EvalResult{
+		Stage:   check.Raw,
 		Raw:     check.Result{Verdict: check.Run, Evidence: "https://travellings.link"},
 		Verdict: pipeline.Verdict{Status: check.Run},
 	}
-	item := ciItemFrom(run)
-	if item.AxiosCheck.Status != "RUN" || item.BrowserCheck.Status != "RUN" {
-		t.Fatalf("RUN 站点两腿都应为 RUN，实际 %+v", item)
+	item := ciItemFrom(rawHit)
+	if item.AxiosCheck.Status != "RUN" {
+		t.Errorf("axiosCheck 应为 RUN，实际 %q", item.AxiosCheck.Status)
+	}
+	if item.BrowserCheck.Status != "SKIP" {
+		t.Errorf("未渲染时 browserCheck 应为 SKIP，实际 %q", item.BrowserCheck.Status)
 	}
 	// bot 的口径：RUN 时 failedReason 必须是 null，不是空串。
 	if item.AxiosCheck.FailedReason != nil {
@@ -26,6 +32,7 @@ func TestCIItemFrom(t *testing.T) {
 
 	// raw 判 LOST、渲染后命中：两腿各说各的结论——这正是拆开 Raw 的理由。
 	upgraded := pipeline.EvalResult{
+		Stage:   check.JS,
 		Raw:     check.Result{Verdict: check.Lost, Evidence: "no entry in raw html", Escalate: true},
 		Verdict: pipeline.Verdict{Status: check.Run, Evidence: "https://travellings.link"},
 	}
@@ -34,10 +41,27 @@ func TestCIItemFrom(t *testing.T) {
 		t.Errorf("axiosCheck 应反映 raw 结论 LOST，实际 %q", item.AxiosCheck.Status)
 	}
 	if item.BrowserCheck.Status != "RUN" {
-		t.Errorf("browserCheck 应反映最终结论 RUN，实际 %q", item.BrowserCheck.Status)
+		t.Errorf("browserCheck 应反映渲染结论 RUN，实际 %q", item.BrowserCheck.Status)
 	}
 	if item.AxiosCheck.FailedReason == nil {
 		t.Error("LOST 时应带 failedReason")
+	}
+
+	// 非 2xx 由 raw 终判不升级：两腿语义仍然是「一腿有结论、一腿没跑」。
+	forbidden := pipeline.EvalResult{
+		Stage:   check.Raw,
+		Raw:     check.Result{Verdict: "403", Evidence: "HTTP 403"},
+		Verdict: pipeline.Verdict{Status: "403"},
+	}
+	item = ciItemFrom(forbidden)
+	if item.AxiosCheck.Status != "403" {
+		t.Errorf("axiosCheck 应为 403，实际 %q", item.AxiosCheck.Status)
+	}
+	if item.BrowserCheck.Status != "SKIP" {
+		t.Errorf("403 不升级渲染，browserCheck 应为 SKIP，实际 %q", item.BrowserCheck.Status)
+	}
+	if item.AxiosCheck.FailedReason == nil || *item.AxiosCheck.FailedReason != "HTTP 403" {
+		t.Errorf("403 的 failedReason 应为 HTTP 403，实际 %v", item.AxiosCheck.FailedReason)
 	}
 }
 

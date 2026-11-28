@@ -192,14 +192,21 @@ bot ci https://example.com
 ```
 
 ```json
-{"results":{"https://example.com":{"browserCheck":{"status":"RUN"},"axiosCheck":{"status":"RUN","failedReason":null}}}}
+{"results":{"https://example.com":{"browserCheck":{"status":"SKIP"},"axiosCheck":{"status":"RUN","failedReason":null}}}}
 ```
 
-两腿字段名与 bot 逐字一致（`axiosCheck` 带 `failedReason`，RUN 时为 `null`；`browserCheck` 只有 `status`），
-CI 那边的评论模板不用改。`axiosCheck` 反映抓取阶段的结论，`browserCheck` 反映最终结论。
+（上面是 raw 阶段就命中的例子：浏览器腿没跑，所以 `SKIP`。）
 
-与 bot 的一处有意差异：bot 无论抓取结论如何都会再起一次浏览器；本仓对非 2xx 一律终判不升级
-（同一台服务器、同一份证书，换客户端不会变），省掉白烧的那一腿。
+两腿字段名与 bot 逐字一致（`axiosCheck` 带 `failedReason`，RUN 时为 `null`；`browserCheck` 只有 `status`），
+CI 那边的评论模板不用改。
+
+- `axiosCheck` —— HTTP 抓取腿的结论，总是有值。
+- `browserCheck` —— 浏览器腿的结论。**没启动浏览器时是 `SKIP`，不是抄一份 raw 的结论。**
+
+`SKIP` 这条很关键：本仓对非 2xx 一律终判不升级（同一台服务器、同一份证书，换客户端
+不会变，再起一次浏览器只是白烧一腿）。此时两腿字段若填同一个状态码，评论里会出现
+"浏览器模拟检查：403"，读者会以为浏览器真的验过一遍。实际没跑就写 `SKIP`，一眼能看出
+这一腿是"未执行"，而不是"已通过/已失败"。bot 的行为是无论如何都跑一腿（结果通常相同）。
 
 ## 输出格式
 
