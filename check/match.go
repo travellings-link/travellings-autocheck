@@ -62,7 +62,7 @@ func MatchTravellings(p Page) (string, bool) {
 }
 
 func matchURL(raw string) (string, bool) {
-	u, err := url.Parse(strings.TrimSpace(raw))
+	u, err := url.Parse(cleanURL(raw))
 	if err != nil || u.Host == "" {
 		return "", false
 	}
@@ -98,6 +98,7 @@ var jumpParams = []string{"url", "link", "target", "to", "goto", "redirect"}
 
 // matchRedirect 解一层跳转参数（对齐 Python 分支；不递归，防跳转链放大）。
 func matchRedirect(raw string) (string, bool) {
+	raw = cleanURL(raw)
 	u, err := url.Parse(raw)
 	if err != nil {
 		return "", false

@@ -1,6 +1,7 @@
 package check
 
 import (
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -76,6 +77,43 @@ func TestExtractLinksAbsolutizes(t *testing.T) {
 	}
 	if len(got) != 3 {
 		t.Errorf("ExtractLinks count = %d, want 3 (%v)", len(got), got)
+	}
+}
+
+// 尾随空白：线上 #281 blog.nosecurity.cn 的入口写的是
+// href="https://travellings.link "（尾部一个空格），url.Parse 会因
+// invalid character " " in host name 把整条链接丢掉，导致 raw 阶段
+// 每轮稳定误判 LOST 并升到 js。HTML 允许属性值首尾空白，必须容忍。
+func TestExtractLinksTrailingSpace(t *testing.T) {
+	got := ExtractLinks("https://blog.nosecurity.cn/",
+		`<a class="nav-link" href="https://travellings.link ">t</a>`)
+	if len(got) != 1 || got[0] != "https://travellings.link" {
+		t.Fatalf("ExtractLinks = %v, want [https://travellings.link]", got)
+	}
+}
+
+// cleanURL 的边界必须与 WHATWG URL 解析器对齐，不能更严也不能更松：
+// 首尾 C0/空格、任意位置的 TAB/LF/CR 浏览器都吞掉（折行写 href 很常见）；
+// 而 NBSP 浏览器判非法，我们也不能放行。
+func TestCleanURLMatchesBrowser(t *testing.T) {
+	clean := map[string]string{
+		"https://travellings.link ":    "https://travellings.link",
+		"\thttps://travellings.link":   "https://travellings.link",
+		"https://travellings.link\r\n": "https://travellings.link",
+		"https://trave\r\nllings.link": "https://travellings.link",
+		"  https://travellings.link  ": "https://travellings.link",
+	}
+	for in, want := range clean {
+		if got := cleanURL(in); got != want {
+			t.Errorf("cleanURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+	// NBSP 不得被剥：剥了就会把浏览器不认的串当成有效入口。
+	if got := cleanURL(" https://travellings.link"); got != " https://travellings.link" {
+		t.Errorf("cleanURL 不应剥掉 NBSP，got %q", got)
+	}
+	if _, err := url.Parse(cleanURL(" https://travellings.link")); err == nil {
+		t.Error("带 NBSP 的串应仍解析失败（与浏览器一致）")
 	}
 }
 
