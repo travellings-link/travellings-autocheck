@@ -172,6 +172,35 @@ Flags:
 bot check --json https://example.com
 ```
 
+### ci
+
+把「一个网址是否仍挂有开往入口」的检查结果，按 travellings 仓 `issue-open.yml` 消费的
+`results.json` 结构输出到 stdout——用于替换 CI 里那次 `pnpm run cli`（`travellings-bot`）。
+
+```text
+Usage:
+  bot ci <url> [url...] [flags]
+
+Flags:
+      --cdp-url string       已运行的浏览器调试端点 (default "ws://127.0.0.1:9222/devtools/browser")
+      --js-settle duration   等待 SPA 挂载上限（渲染阶段） (default 8s)
+      --timeout duration     单请求超时时间（抓取阶段） (default 15s)
+```
+
+```sh
+bot ci https://example.com
+```
+
+```json
+{"results":{"https://example.com":{"browserCheck":{"status":"RUN"},"axiosCheck":{"status":"RUN","failedReason":null}}}}
+```
+
+两腿字段名与 bot 逐字一致（`axiosCheck` 带 `failedReason`，RUN 时为 `null`；`browserCheck` 只有 `status`），
+CI 那边的评论模板不用改。`axiosCheck` 反映抓取阶段的结论，`browserCheck` 反映最终结论。
+
+与 bot 的一处有意差异：bot 无论抓取结论如何都会再起一次浏览器；本仓对非 2xx 一律终判不升级
+（同一台服务器、同一份证书，换客户端不会变），省掉白烧的那一腿。
+
 ## 输出格式
 
 `bot check --json` 与 `bot run --format json` 输出单行 JSON（stdout 只有判定流，人读日志一律走 stderr 或 --log-file，可直接接 `jq`）：

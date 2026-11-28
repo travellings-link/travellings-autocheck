@@ -13,7 +13,6 @@ import (
 	"syscall"
 	"time"
 
-	"travellings-bot-go/check"
 	"travellings-bot-go/crawl"
 	"travellings-bot-go/db"
 	"travellings-bot-go/internal/feishu"
@@ -47,6 +46,7 @@ func main() {
 	root.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "输出 debug 级日志")
 	root.PersistentFlags().StringVar(&cfgLogFile, "log-file", "", "日志写入指定文件（JSON 行格式）；留空则输出到 stderr")
 	root.AddCommand(checkCmd())
+	root.AddCommand(ciCmd())
 	root.AddCommand(runCmd())
 	root.AddCommand(masterCmd())
 	root.AddCommand(workerCmd())
@@ -75,41 +75,16 @@ func checkCmd() *cobra.Command {
 		Short: "判定单个站点是否仍挂有开往入口（不写库）",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := cmd.Context()
 			urlstr := args[0]
-			t0 := time.Now()
-			rawCtx, cancelRaw := context.WithTimeout(ctx, timeout)
-			p := crawl.Raw(rawCtx, urlstr, timeout)
-			cancelRaw()
-			msRaw := time.Since(t0)
-			res := check.Evaluate(p, check.Raw)
-			stage := check.Raw
-			var msJS time.Duration
-			if res.Escalate {
-				t1 := time.Now()
-				p2, err := crawl.Rendered(ctx, cdpURL, urlstr, jsSettle,
-					func(pp check.Page) bool { _, ok := check.MatchTravellings(pp); return ok })
-				msJS = time.Since(t1)
-				// 无论渲染成功与否，都已进入 js 阶段——stage 必须如实反映，
-				// 否则会出现 stage=raw 但 evidence 写着 "infra js-leg" 的自相矛盾。
-				stage = check.JS
-				if err != nil {
-					// 工具链故障：用 Evaluate 判语汇（超时→TIMEOUT），与管线口径一致。
-					v := check.Evaluate(check.Page{FetchErr: err.Error()}, check.JS)
-					res = check.Result{
-						Verdict:  v.Verdict,
-						Evidence: "infra js-leg: " + err.Error(),
-					}
-				} else {
-					res = check.Evaluate(p2, check.JS)
-				}
-			}
+			// 两阶段流程与 ci 子命令共用 pipeline.EvaluateURL——同一份实现，
+			// 避免"某个 bug 只在特定子命令下复现"。
+			ev := pipeline.EvaluateURL(cmd.Context(), cdpURL, urlstr, timeout, jsSettle)
 			out := map[string]any{
-				"url": urlstr, "verdict": string(res.Verdict), "stage": string(stage),
-				"evidence": res.Evidence, "raw_ms": msRaw.Milliseconds(),
+				"url": urlstr, "verdict": string(ev.Verdict.Status), "stage": string(ev.Stage),
+				"evidence": ev.Verdict.Evidence, "raw_ms": ev.RawMS.Milliseconds(),
 			}
-			if msJS > 0 {
-				out["js_ms"] = msJS.Milliseconds()
+			if ev.JSMS > 0 {
+				out["js_ms"] = ev.JSMS.Milliseconds()
 			}
 			if asJSON {
 				_ = json.NewEncoder(os.Stdout).Encode(out)

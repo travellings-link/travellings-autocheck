@@ -307,18 +307,12 @@ func judgeBrowser(ctx context.Context, o Options, t *mspb.Task) *mspb.Verdict {
 	page, err := crawl.Rendered(ctx, o.CDPURL, t.GetUrl(), settle,
 		func(pp check.Page) bool { _, ok := check.MatchTravellings(pp); return ok })
 	if err != nil {
-		msg := err.Error()
-		if check.IsSiteNavTimeout(msg) {
-			v.Status = string(check.Timeout)
-			v.Evidence = "nav timeout: " + msg
-			v.NavTimeout = msg
-		} else {
-			// 语汇仍交给 Evaluate（超时→TIMEOUT、其余→ERROR），与线上状态串一致；
-			// InfraErr 标记让写库环节跳过——那是我们自己的故障，不是站点的死刑。
-			v.Status = string(check.Evaluate(check.Page{FetchErr: msg}, check.JS).Verdict)
-			v.Evidence = "infra js-leg: " + msg
-			v.InfraErr = msg
-		}
+		// 归类口径与单机管线共用 check.ClassifyRenderError，别在这里另写一份。
+		f := check.ClassifyRenderError(err.Error())
+		v.Status = string(f.Verdict)
+		v.Evidence = f.Evidence
+		v.NavTimeout = f.NavTimeout
+		v.InfraErr = f.InfraErr
 		return v
 	}
 	res := check.Evaluate(page, check.JS)

@@ -434,14 +434,10 @@ func Run(ctx context.Context, sites []Site, opts Options) []Verdict {
 					}
 					continue
 				}
-				if check.IsSiteNavTimeout(r.Err) {
-					add(Verdict{SiteID: r.Site.ID, URL: r.Site.URL, Status: check.Timeout,
-						Stage: check.JS, Evidence: "nav timeout: " + r.Err, NavTimeout: r.Err})
-				} else {
-					v := check.Evaluate(check.Page{FetchErr: r.Err}, check.JS)
-					add(Verdict{SiteID: r.Site.ID, URL: r.Site.URL, Status: v.Verdict,
-						Stage: check.JS, Evidence: "infra js-leg: " + r.Err, InfraErr: r.Err})
-				}
+				f := check.ClassifyRenderError(r.Err)
+				add(Verdict{SiteID: r.Site.ID, URL: r.Site.URL, Status: f.Verdict,
+					Stage: check.JS, Evidence: f.Evidence,
+					NavTimeout: f.NavTimeout, InfraErr: f.InfraErr})
 				if opts.Stats != nil {
 					opts.Stats.incRendered()
 				}
@@ -502,23 +498,16 @@ func (in Incoming) withNextAttempt() Incoming {
 func evalRendered(in Incoming) Verdict {
 	// 站点超时：判 TIMEOUT，措辞用 "nav timeout" 而非 "infra"——
 	// 责任方是站点（页面太重/服务端太慢），不是我们的工具链。
-	if in.NavTimeout != "" {
+	// 渲染失败的归类（站点超时 vs 工具链故障）由 check 统一负责，
+	// 避免同口径在多处各抄一遍（#281 那类分裂正是这么来的）。
+	if in.NavTimeout != "" || in.InfraErr != "" {
+		// 归属在 Renderer→Judge 那一环已经判好，这里只按它组装结果，
+		// 不再按关键词重判（重判会抹掉 InfraErr 的跳过标记）。
+		f := check.RenderFailureFrom(in.NavTimeout, in.InfraErr)
 		return Verdict{
 			SiteID: in.Site.ID, Name: in.Site.Name, URL: in.Site.URL,
-			Status: check.Timeout, Stage: check.JS,
-			Evidence:   "nav timeout: " + in.NavTimeout,
-			NavTimeout: in.NavTimeout,
-		}
-	}
-	// 工具链故障：仍交给 Evaluate 判语汇（超时→TIMEOUT、其余→ERROR），
-	// 这样状态字符串与线上语言一致；同时打 InfraErr 标记，写库环节会跳过。
-	if in.InfraErr != "" {
-		v := check.Evaluate(check.Page{FetchErr: in.InfraErr}, check.JS)
-		return Verdict{
-			SiteID: in.Site.ID, Name: in.Site.Name, URL: in.Site.URL,
-			Status: v.Verdict, Stage: check.JS,
-			Evidence: "infra js-leg: " + in.InfraErr,
-			InfraErr: in.InfraErr,
+			Status: f.Verdict, Stage: check.JS,
+			Evidence: f.Evidence, NavTimeout: f.NavTimeout, InfraErr: f.InfraErr,
 		}
 	}
 	v := check.Evaluate(in.Page, check.JS)

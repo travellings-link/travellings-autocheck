@@ -260,9 +260,19 @@ func IsSiteNavTimeout(errMsg string) bool {
 	//   - DNS 解析失败（域名不存在或解析不了）
 	//   - TLS 证书问题（浏览器也验不过）
 	// 这些都不是"工具链坏了"，而是这个站点有问题。
+	//
+	// **Chrome 的错误文案必须单列**：它报的是 net::ERR_* 码，里面既没有
+	// "dns" 也没有 "certificate"（如 ERR_NAME_NOT_RESOLVED、ERR_CERT_DATE_INVALID），
+	// 只靠上面那批 curl/Go 的措辞会把这些站点侧失败漏判成"工具链故障"，
+	// 进而写进 infra 统计、让运维白查 CDP。实测踩过。
 	for _, s := range []string{
 		"deadline", "timed out", "timeout",
 		"dns error", "dns", "no such host",
+		"net::err_name_not_resolved", "net::err_name_resolution_failed",
+		"net::err_connection_refused", "net::err_connection_timed_out",
+		"net::err_connection_reset", "net::err_connection_closed",
+		"net::err_address_unreachable", "net::err_internet_disconnected",
+		"net::err_cert_", "net::err_ssl_",
 		"x509", "certificate", "tls",
 		"connection refused", "connect",
 	} {

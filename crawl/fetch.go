@@ -72,6 +72,13 @@ func Raw(ctx context.Context, urlstr string, timeout time.Duration) check.Page {
 	err := requests.
 		URL(urlstr).
 		Client(cl).
+		// 必须显式关掉默认校验器。requests 在没有 validator 时会套
+		// DefaultValidator = CheckStatus(200,201,202,203,204)，而 Handle() 设的是
+		// handler、不是 validator——于是 403/404/429 会以 ErrValidator 的形式失败，
+		// 被下面的 classify 记成传输错误，Status 停在 0，最终判 ERROR 而不是
+		// "403"。实测 httpbin/status/403 复现。registry 里保留一条恒真校验器，
+		// 校验环节就不会回落到 DefaultValidator。
+		AddValidator(func(*http.Response) error { return nil }).
 		Header("User-Agent", BotUA).
 		Header("Referer", Referer).
 		Header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8").
