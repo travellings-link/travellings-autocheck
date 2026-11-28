@@ -12,7 +12,6 @@ import (
 
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/emulation"
-	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
@@ -211,10 +210,15 @@ func Rendered(ctx context.Context, cdpURL, urlstr string, settle time.Duration, 
 		emulation.SetUserAgentOverrideParams{UserAgent: BotUA}); err != nil {
 		return p, fmt.Errorf("set ua: %w", err)
 	}
-	if _, err := chromedp.Call(setupCtx, network.SetExtraHTTPHeaders,
-		network.SetExtraHTTPHeadersParams{Headers: network.Headers{"Referer": Referer}}); err != nil {
-		return p, fmt.Errorf("set referer: %w", err)
-	}
+	// 不要用 network.SetExtraHTTPHeaders 全局注入 Referer。
+	//
+	// 那是**页面所有请求**（含第三方 CDN 的子资源）都无条件带同一个头的写法，
+	// 而真实浏览器只会把来源站写进导航请求，子资源的 Referer 由文档 URL 推导。
+	// 实测（2026-11-29）：blog.badapple.pro 的 CDN cdn.bakaomg.cn 按 Referer
+	// 拉黑 travellings.cn 域名，全局注入后 7 个静态资源全 403、SPA 白屏，
+	// readyState 已是 complete 却读不到任何 a[href] → 误判 LOST；
+	// gshuo.space 同款（仅加全局 Referer：links 30 → 0）。
+	// 导航级 Referer 见下面 page.NavigateParams.Referrer，只作用于主文档请求。
 
 	navCtx, cancelNav := context.WithTimeout(tctx, settle+35*time.Second)
 	defer cancelNav()
@@ -235,9 +239,13 @@ func Rendered(ctx context.Context, cdpURL, urlstr string, settle time.Duration, 
 	// 只有未导出的 navigate() 不等待，所以直接发 CDP Page.navigate。
 	//
 	// 状态码不再取：raw 阶段非 2xx 一律终判、绝不升级（check/match.go:173），
-	// 能走到 js 的站 raw 已经是 2xx；且两阶段 UA/Referer 完全相同
-	// （fetch.go:75-76 与 render.go:215-219），浏览器不会给出另一个答案。
-	nav, err := chromedp.Call(navCtx, page.Navigate, page.NavigateParams{URL: urlstr})
+	// 能走到 js 的站 raw 已经是 2xx；两阶段 UA 相同、Referer 都只出现在
+	// 顶层请求上（fetch.go:82-83 与 render.go 的 NavigateParams.Referrer），
+	// 浏览器不会给出另一个答案。
+	// Referrer 只作用于这条导航请求本身，与 fetch.go:83 的顶层 GET 语义一致；
+	// 子资源请求不带它，因此不会再触发按 Referer 拉黑的 CDN（见上面的注释）。
+	nav, err := chromedp.Call(navCtx, page.Navigate,
+		page.NavigateParams{URL: urlstr, Referrer: Referer})
 	if err != nil {
 		return p, fmt.Errorf("navigate: %w", err)
 	}
