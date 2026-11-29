@@ -73,4 +73,16 @@ func TestRoundWritesBackEnd(t *testing.T) {
 	if st2 != "WAIT" {
 		t.Errorf("id2 WAIT 站判 LOST 应保持 WAIT, got %s", st2)
 	}
+
+	// 判 RUN = 抓到开往入口，master 这条路径也必须补上 go 标签——
+	// 否则「机器扫到了入口却没记 tag」的漏洞只在单机 run 修好、分布式跑还漏。
+	var tag1, tag2 string
+	d.Raw("SELECT tag FROM webs WHERE id=1").Row().Scan(&tag1)
+	d.Raw("SELECT tag FROM webs WHERE id=2").Row().Scan(&tag2)
+	if tag1 != "go" {
+		t.Errorf("id1 判 RUN 应补 go 标签, got %q", tag1)
+	}
+	if tag2 != "" {
+		t.Errorf("id2 判 LOST 不该改 tag, got %q", tag2)
+	}
 }

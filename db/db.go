@@ -3,6 +3,7 @@ package db
 import (
 	"errors"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/glebarez/sqlite"
@@ -87,31 +88,68 @@ type VerdictUpdate struct {
 	Reason string
 }
 
-// WriteVerdicts 批量写回 webs，只动 status/failedReason/lastManualCheck（契约：
-// member 元数据 name/link/tag 只读；不 INSERT/DELETE）。WAIT 不变量写进 SQL——
-// status='WAIT' 且新值<>RUN 时保持 WAIT（原 sqlModel.ts beforeUpdate 语义）。
-// 单事务，幂等（按 id 覆盖）。
+// WriteVerdicts 批量写回 webs。动 status/failedReason/lastManualCheck，
+// 并在判定为 RUN（= 抓到开往入口）时补上 go 标签。
+//
+// tag 的特殊性：name/link/tag 属成员元数据，原则上只读；唯独 go 是「这个站挂了
+// 默认跳转页」的事实凭证，由巡查结果本身得出——机器扫到了入口却不记这个标签，
+// 随机巡查的 tag=go 筛选就会永远漏掉它。所以只做「追加 go」，不覆盖、不删除
+// 任何既有标签。
+//
+// WAIT 不变量写进 SQL——status='WAIT' 且新值<>RUN 时保持 WAIT
+// （原 sqlModel.ts 的 beforeUpdate 语义）。单事务，幂等（按 id 覆盖）。
 func WriteVerdicts(db *gorm.DB, updates []VerdictUpdate) error {
 	if len(updates) == 0 {
 		return nil
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
 		for _, u := range updates {
-			// 只动三列；WAIT 不变量用 CASE 在 SQL 层强制
-			res := tx.Model(&Web{}).Where("id = ?", u.SiteID).
-				Updates(map[string]interface{}{
-					"status": gorm.Expr(
-						"CASE WHEN status = 'WAIT' AND ? <> 'RUN' THEN 'WAIT' ELSE ? END",
-						u.Status, u.Status),
-					"failedReason":    nullableReason(u.Reason),
-					"lastManualCheck": nil,
-				})
-			if res.Error != nil {
+			cols := map[string]interface{}{
+				"status": gorm.Expr(
+					"CASE WHEN status = 'WAIT' AND ? <> 'RUN' THEN 'WAIT' ELSE ? END",
+					u.Status, u.Status),
+				"failedReason":    nullableReason(u.Reason),
+				"lastManualCheck": nil,
+			}
+
+			// 命中入口 = 挂着开往外链，就该带上 go。先读旧值再决定，避免
+			// FIND_IN_SET（MySQL 专有）——本包测试跑 SQLite，必须两边都能用。
+			if u.Status == statusRun {
+				var w Web
+				if err := tx.Select("tag").Where("id = ?", u.SiteID).First(&w).Error; err == nil {
+					if next, changed := AppendTag(w.Tag, TagGo); changed {
+						cols["tag"] = next
+					}
+				}
+				// 查不到站点不算错误：可能刚被上游删除，写回本就会影响 0 行。
+			}
+
+			if res := tx.Model(&Web{}).Where("id = ?", u.SiteID).Updates(cols); res.Error != nil {
 				return res.Error
 			}
 		}
 		return nil
 	})
+}
+
+// statusRun / TagGo 用常量而非字面量：判定语汇散落时最容易两处不一致。
+const (
+	statusRun = "RUN"
+	TagGo     = "go"
+)
+
+// AppendTag 在逗号分隔的标签串末尾追加一个标签；已存在则原样返回。
+// MySQL 的 FIND_IN_SET 在 SQLite 下不可用，所以这段逻辑放 Go 里做。
+func AppendTag(current *string, want string) (string, bool) {
+	if current == nil || *current == "" {
+		return want, true
+	}
+	for _, part := range strings.Split(*current, ",") {
+		if strings.TrimSpace(part) == want {
+			return *current, false
+		}
+	}
+	return *current + "," + want, true
 }
 
 func nullableReason(r string) *string {
