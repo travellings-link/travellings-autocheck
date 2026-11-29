@@ -96,6 +96,33 @@ func matchURL(raw string) (string, bool) {
 
 var jumpParams = []string{"url", "link", "target", "to", "goto", "redirect"}
 
+// IsDefaultGoEntry 判断命中证据显示站点用的是默认跳转页 go.html。
+//
+// 为什么需要它：判定为 RUN 只代表「找到了开往入口」，而入口有 10 种
+// （go / plain / coder-1024 / go-by-clouds / go-robots / train / train-star /
+// typewriter / go-start / arsvine，见 entryPaths）。tag 里的 go 特指默认样式
+// 那一款，所以不能拿 RUN 直接当「该打 go 标签」——那会把用 train、
+// go-by-clouds 等自定义页的站点也误标。
+//
+// 证据形如 "https://www.travellings.cn/go.html"、".../go"（尾斜杠/无后缀都算，
+// 与匹配阶段同样的归一化口径），也可能是 "(via url=)" 包装或 "signature xxx"。
+func IsDefaultGoEntry(evidence string) bool {
+	raw := evidence
+	// 去掉跳转参数包装：matchRedirect 会把证据拼成 "<url> (via url=)"
+	if i := strings.Index(raw, " (via "); i > 0 {
+		raw = raw[:i]
+	}
+	u, err := url.Parse(cleanURL(raw))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	if !allowedHosts[normalizeHost(u.Hostname())] {
+		return false
+	}
+	// 只认 /go：normalizePath 已剥掉 .html 与尾斜杠，所以 /go、/go.html、/go/ 等价
+	return normalizePath(u.Path) == "/go"
+}
+
 // matchRedirect 解一层跳转参数（对齐 Python 分支；不递归，防跳转链放大）。
 func matchRedirect(raw string) (string, bool) {
 	raw = cleanURL(raw)

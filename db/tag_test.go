@@ -73,16 +73,38 @@ func TestAppendTag(t *testing.T) {
 
 func ptr(s string) *string { return &s }
 
-// 判 RUN = 抓到开往入口，就该补 go；已有其他标签时追加，不覆盖。
-func TestWriteVerdictsAddsGoTagOnRun(t *testing.T) {
+// 命中默认跳转页 go.html 才补 go；已有其他标签时追加，不覆盖。
+func TestWriteVerdictsAddsGoTagOnDefaultEntry(t *testing.T) {
 	d := newWebs(t)
 	seed(t, d, 1, "LOST", "blog,tech") // 原无 go
 
-	if err := WriteVerdicts(d, []VerdictUpdate{{SiteID: 1, Status: "RUN", Reason: "https://www.travellings.cn/go.html"}}); err != nil {
+	ups := []VerdictUpdate{{
+		SiteID: 1, Status: "RUN", Reason: "https://www.travellings.cn/go.html",
+		DefaultGoEntry: true,
+	}}
+	if err := WriteVerdicts(d, ups); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	if got := tagOf(t, d, 1); got != "blog,tech,go" {
-		t.Errorf("判 RUN 应追加 go，得到 %q", got)
+		t.Errorf("命中 go.html 应追加 go，得到 %q", got)
+	}
+}
+
+// 判 RUN 但用的是 train / go-by-clouds 等自定义入口：入口合法，但不是默认跳转页，
+// 不能打 go 标签——否则随机巡查的 tag=go 会把这些站也算进去。
+func TestWriteVerdictsSkipsGoTagForCustomEntry(t *testing.T) {
+	d := newWebs(t)
+	seed(t, d, 1, "LOST", "blog,tech")
+
+	ups := []VerdictUpdate{{
+		SiteID: 1, Status: "RUN", Reason: "https://www.travellings.cn/train.html",
+		DefaultGoEntry: false,
+	}}
+	if err := WriteVerdicts(d, ups); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if got := tagOf(t, d, 1); got != "blog,tech" {
+		t.Errorf("非默认跳转页不该补 go，得到 %q", got)
 	}
 }
 
@@ -91,7 +113,8 @@ func TestWriteVerdictsDoesNotDuplicateGoTag(t *testing.T) {
 	d := newWebs(t)
 	seed(t, d, 1, "RUN", "go,blog")
 
-	if err := WriteVerdicts(d, []VerdictUpdate{{SiteID: 1, Status: "RUN"}}); err != nil {
+	ups := []VerdictUpdate{{SiteID: 1, Status: "RUN", DefaultGoEntry: true}}
+	if err := WriteVerdicts(d, ups); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	if got := tagOf(t, d, 1); got != "go,blog" {

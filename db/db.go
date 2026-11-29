@@ -86,10 +86,14 @@ type VerdictUpdate struct {
 	SiteID int
 	Status string
 	Reason string
+	// DefaultGoEntry 表示命中的入口是默认跳转页 go.html（由 check.IsDefaultGoEntry
+	// 从证据里判定）。只有它为真才补 go 标签——RUN 只代表找到了入口，
+	// 入口有 10 种，用 train/go-by-clouds 的站点不该被打上 go。
+	DefaultGoEntry bool
 }
 
 // WriteVerdicts 批量写回 webs。动 status/failedReason/lastManualCheck，
-// 并在判定为 RUN（= 抓到开往入口）时补上 go 标签。
+// 命中默认跳转页 go.html 时补上 go 标签。
 //
 // tag 的特殊性：name/link/tag 属成员元数据，原则上只读；唯独 go 是「这个站挂了
 // 默认跳转页」的事实凭证，由巡查结果本身得出——机器扫到了入口却不记这个标签，
@@ -114,7 +118,7 @@ func WriteVerdicts(db *gorm.DB, updates []VerdictUpdate) error {
 
 			// 命中入口 = 挂着开往外链，就该带上 go。先读旧值再决定，避免
 			// FIND_IN_SET（MySQL 专有）——本包测试跑 SQLite，必须两边都能用。
-			if u.Status == statusRun {
+			if u.DefaultGoEntry {
 				var w Web
 				if err := tx.Select("tag").Where("id = ?", u.SiteID).First(&w).Error; err == nil {
 					if next, changed := AppendTag(w.Tag, TagGo); changed {

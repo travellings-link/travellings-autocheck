@@ -40,7 +40,8 @@ func TestRoundWritesBackEnd(t *testing.T) {
 	// 逐条领→逐条回传（helper 自动携带 per-dispatch nonce）。
 	t1 := pull1(t, r, mspb.Lane_LANE_HTTP) // 1 号含入口判 RUN
 	if _, err := rep(t, r, t1, mspb.Lane_LANE_HTTP,
-		&mspb.Verdict{Url: "u1", Status: "RUN", Stage: "raw"}); err != nil {
+		&mspb.Verdict{Url: "u1", Status: "RUN", Stage: "raw",
+			Evidence: "https://www.travellings.cn/go.html"}); err != nil {
 		t.Fatal(err)
 	}
 	t2 := pull1(t, r, mspb.Lane_LANE_HTTP) // 2 号无入口判 LOST（带 evidence→写进 failedReason）
@@ -80,7 +81,7 @@ func TestRoundWritesBackEnd(t *testing.T) {
 	d.Raw("SELECT tag FROM webs WHERE id=1").Row().Scan(&tag1)
 	d.Raw("SELECT tag FROM webs WHERE id=2").Row().Scan(&tag2)
 	if tag1 != "go" {
-		t.Errorf("id1 判 RUN 应补 go 标签, got %q", tag1)
+		t.Errorf("id1 证据为 go.html，应补 go 标签, got %q", tag1)
 	}
 	if tag2 != "" {
 		t.Errorf("id2 判 LOST 不该改 tag, got %q", tag2)

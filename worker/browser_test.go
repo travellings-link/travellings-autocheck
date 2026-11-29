@@ -26,9 +26,18 @@ import (
 // 队列空、进空转轮询等一个依赖 Browser 腿（尚未起跑）的哨兵 → 死锁。并发才解。
 // 本机无头 Chrome 不可用时 skip（对齐 crawl 包既有约定），不硬绑 CI 环境。
 func TestBrowserRenderEndToEnd(t *testing.T) {
-	// 假 SPA：静态无 <a href>（Raw 提不到→LOST+Escalate），JS 注入开往链接（Rendered 命中→RUN）。
-	spa := "<html><body><script>document.body.insertAdjacentHTML('beforeend'," +
-		"'<a href=\"https://www.travellings.cn/go.html\">go</a>')</script></body></html>"
+	// 假 SPA：静态源码里没有 href 字面量（Raw 提不到→LOST+Escalate），JS 运行时才挂上
+	// 开往链接（Rendered 读 a.href 命中→RUN）。
+	//
+	// 不能写成 insertAdjacentHTML('...<a href="...">')：抓取阶段是正则提取
+	// （check.ExtractLinks），它不看标签结构，会从 script 的字符串字面量里直接抓到
+	// href，raw 阶段就判 RUN、根本不升级，这条用例的前提（raw 提不到）不成立。
+	// 用 createElement + setAttribute 拼接属性名，源码里不出现 href。
+	spa := "<html><body><script>" +
+		"var a=document.createElement('a');" +
+		"a.setAttribute('hr'+'ef','https://www.travellings.cn/go.html');" +
+		"a.textContent='go';document.body.appendChild(a);" +
+		"</script></body></html>"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(spa))
 	}))

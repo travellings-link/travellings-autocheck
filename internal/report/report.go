@@ -215,7 +215,15 @@ func Updates(vs []pipeline.Verdict) []db.VerdictUpdate {
 		if v.InfraErr != "" || v.NavTimeout != "" {
 			continue
 		}
-		out = append(out, db.VerdictUpdate{SiteID: v.SiteID, Status: string(v.Status), Reason: v.Evidence})
+		out = append(out, db.VerdictUpdate{
+			SiteID: v.SiteID,
+			Status: string(v.Status),
+			Reason: v.Evidence,
+			// 只有证据指向默认跳转页 go.html 才补 go 标签；用 train/go-by-clouds
+			// 等自定义入口的站点不能打这个标签（RUN 只代表「找到了入口」，
+			// 入口有 10 种）。归一化口径与匹配阶段一致。
+			DefaultGoEntry: check.IsDefaultGoEntry(v.Evidence),
+		})
 	}
 	return out
 }
