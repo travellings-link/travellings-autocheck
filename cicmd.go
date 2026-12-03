@@ -5,8 +5,8 @@ package main
 // 那次 `pnpm run cli`（travellings-link/travellings-bot）。
 //
 // 为什么要有单独一个子命令而不是让 CI 解析 check --json：CI 的评论模板写死读
-// axiosCheck / browserCheck 两个字段，那份 JSON 由 bot 的 app.ts 生成。换实现
-// 就得守住同一份契约，否则要改 workflow 里的评论渲染——那是另一个仓。
+// axiosCheck / browserCheck / perf 三个字段，那份 JSON 原由 bot 的 app.ts 生成。
+// 换实现就得守住同一份契约，否则要改 workflow 里的评论渲染——那是另一个仓。
 //
 // 判定本身不在这里实现：两阶段（抓取 → 存疑才升级渲染 → 归类）走
 // pipeline.EvaluateURL，与 check 子命令、全量巡查共用同一份代码。
@@ -23,7 +23,7 @@ import (
 )
 
 // 与 bot 的 results.json 逐字段对齐。axiosCheck 带 failedReason（RUN 时为 null），
-// browserCheck 只有 status——照抄它的形状，别自作主张加字段。
+// browserCheck 只有 status——照抄它的形状，别自作主张改这两个字段。
 type ciAxiosCheck struct {
 	Status       string  `json:"status"`
 	FailedReason *string `json:"failedReason"`
@@ -33,21 +33,33 @@ type ciBrowserCheck struct {
 	Status string `json:"status"`
 }
 
+// ciPerf 是浏览器侧性能指标，单位毫秒，相对导航开始。
+//
+// 除 getMs 外一律 omitempty：采不到就是采不到，缺字段比给个假 0 更诚实。
+// entryMs 只在真的检索到开往入口时才有意义，所以也 omitempty。
+type ciPerf struct {
+	GetMS   int64 `json:"getMs"`
+	FCPMS   int64 `json:"fcpMs,omitempty"`
+	EntryMS int64 `json:"entryMs,omitempty"`
+	LCPMS   int64 `json:"lcpMs,omitempty"`
+	LoadMS  int64 `json:"loadMs,omitempty"`
+}
+
 type ciItem struct {
 	BrowserCheck ciBrowserCheck `json:"browserCheck"`
 	AxiosCheck   ciAxiosCheck   `json:"axiosCheck"`
+	Perf         *ciPerf        `json:"perf,omitempty"`
 }
 
 type ciOutput struct {
 	Results map[string]ciItem `json:"results"`
 }
 
-// ciBrowserSkipped 是没有启动浏览器时 browserCheck 的取值。
+// ciBrowserSkipped 是**没有启动浏览器**时 browserCheck 的取值。
 //
-// 为什么不拿 raw 的结论顶上：那会让评论里出现"浏览器模拟检查：403"，
-// 读者会以为浏览器真的验过一遍。实际根本没起浏览器——非 2xx 由 raw 终判
-// 不升级（同一台服务器同一份证书，换客户端结论不会变，白烧一腿而已）。
-// 没跑就写 SKIP，让人一眼看出这一腿的结论是"未执行"而不是"已通过/已失败"。
+// ci 子命令现在一律强制渲染（评论里要给出真实性能数据），正常不会出现这个值；
+// 保留它是为了让 ciItemFrom 仍是纯函数——将来若有调用方只跑 raw 腿，也不会
+// 把 raw 的结论冒充成浏览器结论。没跑就写 SKIP，一眼能看出这一腿是「未执行」。
 const ciBrowserSkipped = "SKIP"
 
 // ciItemFrom 把一次判定映射成 CI 的单项结构。纯函数，便于单测。
@@ -68,6 +80,17 @@ func ciItemFrom(ev pipeline.EvalResult) ciItem {
 		reason := ev.Raw.Evidence
 		item.AxiosCheck.FailedReason = &reason
 	}
+	// 一个指标都没采到（渲染腿直接失败）时不出 perf：评论里显示一串「未采集」
+	// 不如不显示，缺字段比假 0 更诚实。
+	if ev.Perf != nil && ev.Perf.GetMS > 0 {
+		item.Perf = &ciPerf{
+			GetMS:   ev.Perf.GetMS,
+			FCPMS:   ev.Perf.FCPMS,
+			EntryMS: ev.Perf.EntryMS,
+			LCPMS:   ev.Perf.LCPMS,
+			LoadMS:  ev.Perf.LoadMS,
+		}
+	}
 	return item
 }
 
@@ -81,13 +104,17 @@ func ciCmd() *cobra.Command {
 		Use:   "ci <url> [url...]",
 		Short: "按 travellings CI 的 results.json 格式输出检查结果（不写库）",
 		Long: "对每个网址做一次「是否仍挂有开往入口」检查，按 travellings 仓\n" +
-			"issue-open.yml 消费的 results.json 结构输出到 stdout，供 GitHub Actions 解析。",
+			"issue-open.yml 消费的 results.json 结构输出到 stdout，供 GitHub Actions 解析。\n" +
+			"浏览器腿一律强制执行，并附带性能指标（GET/FCP/入口/LCP/load）。",
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out := ciOutput{Results: make(map[string]ciItem, len(args))}
 			for _, urlstr := range args {
-				out.Results[urlstr] = ciItemFrom(
-					pipeline.EvaluateURL(cmd.Context(), cdpURL, urlstr, timeout, jsSettle))
+				// 强制渲染：评论里的浏览器检查不能是 SKIP，性能指标也只有
+				// 真起过浏览器才采得到。单站 CI 场景，多一腿渲染可以接受。
+				out.Results[urlstr] = ciItemFrom(pipeline.EvaluateURL(
+					cmd.Context(), cdpURL, urlstr, timeout, jsSettle,
+					pipeline.EvalOptions{Perf: true, ForceRender: true}))
 			}
 			return json.NewEncoder(os.Stdout).Encode(out)
 		},

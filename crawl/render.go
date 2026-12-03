@@ -112,7 +112,12 @@ func reapOrphanTab(br *chromedp.Browser, marker string) {
 // 这修正了抓取阶段正则提取够不到 JS 挂载内容的问题。
 // hit 非 nil 时命中即返，不空等 settle——SPA 站的主要提速手段
 // （实测 Navigate 返回远早于内容挂载：27ms vs 700ms）。
-func Rendered(ctx context.Context, cdpURL, urlstr string, settle time.Duration, hit func(check.Page) bool) (check.Page, error) {
+func Rendered(ctx context.Context, cdpURL, urlstr string, settle time.Duration, hit func(check.Page) bool, opts ...RenderOption) (check.Page, error) {
+	// 可选行为（性能采集）走 variadic：既有调用点一个都不用改。
+	cfg := renderConfig{}
+	for _, o := range opts {
+		o(&cfg)
+	}
 	// 同样补全 scheme：API 里有裸域名记录（如 blog.joker2yue.com），
 	// 直接喂给浏览器会报 "Invalid URL: relative URL without a base"。
 	urlstr = normalizeURL(urlstr)
@@ -210,6 +215,29 @@ func Rendered(ctx context.Context, cdpURL, urlstr string, settle time.Duration, 
 		emulation.SetUserAgentOverrideParams{UserAgent: BotUA}); err != nil {
 		return p, fmt.Errorf("set ua: %w", err)
 	}
+	// 性能模式：把观测器注入到**每个新文档**，早于页面自身脚本执行。
+	//
+	// 必须在这一步（导航之前）注入：LCP 的 PerformanceObserver 一旦晚于页面脚本，
+	// 就会漏掉先前已经发生的大图/大段文本，采到 0。
+	if cfg.perf != nil {
+		// 新标签页默认在后台（document.visibilityState=hidden），浏览器不为不可见
+		// 页面绘制，paint / LCP 就恒为 0。性能模式下模拟「聚焦且可见」，
+		// 让绘制真正发生——这是采到 FCP/LCP 的前提，不是可选优化。
+		if _, err := chromedp.Call(setupCtx, emulation.SetFocusEmulationEnabled,
+			emulation.SetFocusEmulationEnabledParams{Enabled: true}); err != nil {
+			return p, fmt.Errorf("enable focus emulation: %w", err)
+		}
+		if _, err := chromedp.Call(setupCtx, emulation.SetDeviceMetricsOverride,
+			emulation.SetDeviceMetricsOverrideParams{
+				Width: 1280, Height: 800, DeviceScaleFactor: 1, Mobile: false,
+			}); err != nil {
+			return p, fmt.Errorf("set device metrics: %w", err)
+		}
+		if _, err := chromedp.Call(setupCtx, page.AddScriptToEvaluateOnNewDocument,
+			page.AddScriptToEvaluateOnNewDocumentParams{Source: perfInstallJS}); err != nil {
+			return p, fmt.Errorf("install perf observer: %w", err)
+		}
+	}
 	// 不要用 network.SetExtraHTTPHeaders 全局注入 Referer。
 	//
 	// 那是**页面所有请求**（含第三方 CDN 的子资源）都无条件带同一个头的写法，
@@ -220,7 +248,13 @@ func Rendered(ctx context.Context, cdpURL, urlstr string, settle time.Duration, 
 	// gshuo.space 同款（仅加全局 Referer：links 30 → 0）。
 	// 导航级 Referer 见下面 page.NavigateParams.Referrer，只作用于主文档请求。
 
-	navCtx, cancelNav := context.WithTimeout(tctx, settle+35*time.Second)
+	// 性能模式要把导航窗口放宽到 PerfBudget（默认 60s）：慢站也要尽量采到 load，
+	// 否则半路中断只能拿到一堆 0。非性能模式维持原预算不变。
+	navBudget := settle + 35*time.Second
+	if cfg.budget > navBudget {
+		navBudget = cfg.budget
+	}
+	navCtx, cancelNav := context.WithTimeout(tctx, navBudget)
 	defer cancelNav()
 	// 同上：中断时立刻结束轮询，不再空等 settle。
 	stopNav := context.AfterFunc(ctx, cancelNav)
@@ -244,6 +278,8 @@ func Rendered(ctx context.Context, cdpURL, urlstr string, settle time.Duration, 
 	// 浏览器不会给出另一个答案。
 	// Referrer 只作用于这条导航请求本身，与 fetch.go:83 的顶层 GET 语义一致；
 	// 子资源请求不带它，因此不会再触发按 Referer 拉黑的 CDN（见上面的注释）。
+	// 入口耗时以「发起导航」为起点，与 Performance API 的相对零点对齐。
+	navStart := time.Now()
 	nav, err := chromedp.Call(navCtx, page.Navigate,
 		page.NavigateParams{URL: urlstr, Referrer: Referer})
 	if err != nil {
@@ -288,6 +324,22 @@ func Rendered(ctx context.Context, cdpURL, urlstr string, settle time.Duration, 
 	// finish 收尾：补一次 HTML 让 specialCases 签名匹配生效，留作证据。
 	finish := func() (check.Page, error) {
 		p.HTML = grabOuterHTML(navCtx)
+		if cfg.perf != nil {
+			// load 已到（或预算耗尽）。首帧绘制发生在 load 之后的下一个渲染帧，
+			// 立刻读往往还是 0——这里最多再等 2s 让 paint 条目落地。
+			readPerf(navCtx, cfg.perf)
+			if cfg.perf.FCPMS == 0 {
+				waitCtx, wcancel := context.WithTimeout(navCtx, 2*time.Second)
+				for cfg.perf.FCPMS == 0 && waitCtx.Err() == nil {
+					time.Sleep(100 * time.Millisecond)
+					readPerf(waitCtx, cfg.perf)
+				}
+				wcancel()
+			}
+			if cfg.perf.DocStatus > 0 {
+				p.Status = cfg.perf.DocStatus
+			}
+		}
 		return p, nil
 	}
 	for {
@@ -297,16 +349,25 @@ func Rendered(ctx context.Context, cdpURL, urlstr string, settle time.Duration, 
 			if snap.Loc != "" {
 				p.FinalURL = snap.Loc
 			}
-			if snap.Ready == "complete" {
-				loaded = true
-				// 加载已完成且窗口已过：可以下结论了，不必等到 navCtx 耗尽。
-				if deadline == nil {
-					return finish()
+			if hit != nil && hit(p) {
+				// 性能模式不因命中提前收手：入口只是其中一个指标，还要等
+				// FCP/LCP/load。只把「首次检索到入口」的时刻记下来。
+				if cfg.perf != nil {
+					if cfg.perf.EntryMS == 0 {
+						cfg.perf.EntryMS = time.Since(navStart).Milliseconds()
+					}
+				} else {
+					// 命中即返；此处不需要 HTML，省掉最贵的那次往返。
+					return p, nil
 				}
 			}
-			// 命中即返；此处不需要 HTML，省掉最贵的那次往返。
-			if hit != nil && hit(p) {
-				return p, nil
+			if snap.Ready == "complete" {
+				loaded = true
+				// 性能模式下 load 就是最后一个指标：到了立刻读，不再空等 settle。
+				// 非性能模式维持原语义（加载已完成且窗口已过才收尾）。
+				if cfg.perf != nil || deadline == nil {
+					return finish()
+				}
 			}
 		}
 		select {
@@ -321,6 +382,17 @@ func Rendered(ctx context.Context, cdpURL, urlstr string, settle time.Duration, 
 		case <-navCtx.Done():
 			// 到预算上限仍未加载完：结论未知，按超时上报（不写库）。
 			if !loaded {
+				if cfg.perf != nil {
+					// 预算耗尽也要把已经发生的指标带回去：半路中断的性能数据
+					// 仍然有诊断价值（比如只到 FCP 就卡住的站）。
+					// navCtx 已 Done，从仍然存活的 tctx 派生一个短预算上下文来读。
+					rctx, rcancel := context.WithTimeout(tctx, 3*time.Second)
+					readPerf(rctx, cfg.perf)
+					rcancel()
+					if cfg.perf.DocStatus > 0 {
+						p.Status = cfg.perf.DocStatus
+					}
+				}
 				return p, fmt.Errorf("navigate: %w (page never reached load)",
 					navCtx.Err())
 			}

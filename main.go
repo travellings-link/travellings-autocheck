@@ -69,6 +69,7 @@ func checkCmd() *cobra.Command {
 		timeout  time.Duration
 		jsSettle time.Duration
 		asJSON   bool
+		perf     bool
 	)
 	cmd := &cobra.Command{
 		Use:   "check <url>",
@@ -78,13 +79,27 @@ func checkCmd() *cobra.Command {
 			urlstr := args[0]
 			// 两阶段流程与 ci 子命令共用 pipeline.EvaluateURL——同一份实现，
 			// 避免"某个 bug 只在特定子命令下复现"。
-			ev := pipeline.EvaluateURL(cmd.Context(), cdpURL, urlstr, timeout, jsSettle)
+			//
+			// --perf 强制升级渲染：性能指标只有真起过浏览器才有，raw 命中或
+			// 非 2xx 终判的站也不能跳过。
+			ev := pipeline.EvaluateURL(cmd.Context(), cdpURL, urlstr, timeout, jsSettle,
+				pipeline.EvalOptions{Perf: perf, ForceRender: perf})
 			out := map[string]any{
 				"url": urlstr, "verdict": string(ev.Verdict.Status), "stage": string(ev.Stage),
 				"evidence": ev.Verdict.Evidence, "raw_ms": ev.RawMS.Milliseconds(),
 			}
 			if ev.JSMS > 0 {
 				out["js_ms"] = ev.JSMS.Milliseconds()
+			}
+			if ev.Perf != nil {
+				// 字段名与 crawl.Perf 的 JSON tag 一致，脚本消费同一套键。
+				out["get_ms"] = ev.Perf.GetMS
+				out["fcp_ms"] = ev.Perf.FCPMS
+				out["lcp_ms"] = ev.Perf.LCPMS
+				out["load_ms"] = ev.Perf.LoadMS
+				if ev.Perf.EntryMS > 0 {
+					out["entry_ms"] = ev.Perf.EntryMS
+				}
 			}
 			if asJSON {
 				_ = json.NewEncoder(os.Stdout).Encode(out)
@@ -94,7 +109,8 @@ func checkCmd() *cobra.Command {
 			// 塞进定宽单元格会被截断——而诊断恰恰需要完整原文。
 			// 所以 evidence 单独占一块，按终端宽度自动换行。
 			r := ui.NewReporter(os.Stdout)
-			short := []string{"url", "verdict", "stage", "raw_ms", "js_ms"}
+			short := []string{"url", "verdict", "stage", "raw_ms", "js_ms",
+				"get_ms", "fcp_ms", "entry_ms", "lcp_ms", "load_ms"}
 			rows := make([]table.Row, 0, len(short))
 			for _, k := range short {
 				v, ok := out[k]
@@ -122,6 +138,8 @@ func checkCmd() *cobra.Command {
 	cmd.Flags().DurationVar(&timeout, "timeout", 15*time.Second, "单请求超时时间（抓取阶段）")
 	cmd.Flags().DurationVar(&jsSettle, "js-settle", 8*time.Second, "等待 SPA 挂载上限（渲染阶段）")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "单行 JSON 输出，便于脚本消费")
+	cmd.Flags().BoolVar(&perf, "perf", false,
+		"完整检测网站性能：强制起浏览器并采集 GET/FCP/入口/LCP/load（单指标最长 60s）")
 	return cmd
 }
 

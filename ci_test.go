@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"travellings-bot-go/check"
+	"travellings-bot-go/crawl"
 	"travellings-bot-go/pipeline"
 )
 
@@ -80,5 +81,38 @@ func TestCIOutputShape(t *testing.T) {
 	want := `{"results":{"https://example.com/":{"browserCheck":{"status":"RUN"},"axiosCheck":{"status":"RUN","failedReason":null}}}}`
 	if string(b) != want {
 		t.Fatalf("JSON 形状变了：\n got %s\nwant %s", b, want)
+	}
+}
+
+// 性能字段：只有采集到才出现（omitempty），键名与 CI 评论端约定一致。
+func TestCIItemFromPerf(t *testing.T) {
+	ev := pipeline.EvalResult{
+		Stage:   check.JS,
+		Raw:     check.Result{Verdict: check.Run, Evidence: "https://travellings.link"},
+		Verdict: pipeline.Verdict{Status: check.Run},
+		Perf:    &crawl.Perf{GetMS: 120, FCPMS: 300, EntryMS: 410, LCPMS: 900, LoadMS: 1200},
+	}
+	item := ciItemFrom(ev)
+	if item.Perf == nil {
+		t.Fatal("采集到性能时 perf 不应为 nil")
+	}
+	if item.Perf.GetMS != 120 || item.Perf.FCPMS != 300 || item.Perf.EntryMS != 410 ||
+		item.Perf.LCPMS != 900 || item.Perf.LoadMS != 1200 {
+		t.Errorf("perf 字段映射错误：%+v", *item.Perf)
+	}
+
+	// 未采集：整个 perf 字段不出现，老结构逐字不变。
+	plain := ciItemFrom(pipeline.EvalResult{
+		Stage:   check.Raw,
+		Raw:     check.Result{Verdict: check.Run},
+		Verdict: pipeline.Verdict{Status: check.Run},
+	})
+	b, err := json.Marshal(ciOutput{Results: map[string]ciItem{"https://example.com/": plain}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"results":{"https://example.com/":{"browserCheck":{"status":"SKIP"},"axiosCheck":{"status":"RUN","failedReason":null}}}}`
+	if string(b) != want {
+		t.Fatalf("未采集性能时形状必须不变：\n got %s\nwant %s", b, want)
 	}
 }

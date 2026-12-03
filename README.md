@@ -165,12 +165,21 @@ Flags:
   -h, --help                 help for check
       --js-settle duration   等待 SPA 挂载上限（渲染阶段） (default 8s)
       --json                 单行 JSON 输出，便于脚本消费
+      --perf                 完整检测网站性能：强制起浏览器并采集 GET/FCP/入口/LCP/load（单指标最长 60s）
       --timeout duration     单请求超时时间（抓取阶段） (default 15s)
 ```
 
 ```sh
 bot check --json https://example.com
+
+# 只看性能：强制起浏览器，raw 命中或非 2xx 也不跳过
+bot check --perf --json https://example.com
 ```
+
+`--perf` 会强制升级渲染（`ForceRender`）：性能指标只有真起过浏览器才有，
+raw 阶段就命中入口、或早已按状态码终判的站，也要进浏览器跑一遍。采到的五个
+指标写在 `get_ms` / `fcp_ms` / `entry_ms` / `lcp_ms` / `load_ms` 里，
+没采到（该事件未发生）就不输出这个键。导航预算同时放宽到 60s，慢站不会半路被掐断。
 
 ### ci
 
@@ -192,21 +201,24 @@ bot ci https://example.com
 ```
 
 ```json
-{"results":{"https://example.com":{"browserCheck":{"status":"SKIP"},"axiosCheck":{"status":"RUN","failedReason":null}}}}
+{"results":{"https://example.com":{"browserCheck":{"status":"LOST"},"axiosCheck":{"status":"LOST","failedReason":"no entry in raw html"},"perf":{"getMs":618,"fcpMs":660,"lcpMs":1252,"loadMs":1238}}}}
 ```
-
-（上面是 raw 阶段就命中的例子：浏览器腿没跑，所以 `SKIP`。）
 
 两腿字段名与 bot 逐字一致（`axiosCheck` 带 `failedReason`，RUN 时为 `null`；`browserCheck` 只有 `status`），
 CI 那边的评论模板不用改。
 
 - `axiosCheck` —— HTTP 抓取腿的结论，总是有值。
-- `browserCheck` —— 浏览器腿的结论。**没启动浏览器时是 `SKIP`，不是抄一份 raw 的结论。**
+- `browserCheck` —— 浏览器腿的结论。ci 子命令**一律强制执行**这一腿（`ForceRender`），
+  所以正常情况下不会是 `SKIP`，每条评论都能带上真实性能数据。
+- `perf` —— 浏览器侧性能指标，只有真的采到 `getMs` 时才出现；渲染腿整体失败则整块省略。
+  字段 `getMs` / `fcpMs` / `entryMs` / `lcpMs` / `loadMs`，未发生的指标不输出键。
 
-`SKIP` 这条很关键：本仓对非 2xx 一律终判不升级（同一台服务器、同一份证书，换客户端
-不会变，再起一次浏览器只是白烧一腿）。此时两腿字段若填同一个状态码，评论里会出现
-"浏览器模拟检查：403"，读者会以为浏览器真的验过一遍。实际没跑就写 `SKIP`，一眼能看出
-这一腿是"未执行"，而不是"已通过/已失败"。bot 的行为是无论如何都跑一腿（结果通常相同）。
+本仓的判定流程对非 2xx 是终判不升级的（同一台服务器、同一份证书，换客户端不会变），
+但 ci 子命令为了性能指标会强制跑浏览器腿。此时浏览器对**空 body 的非 2xx** 直接报
+`net::ERR_HTTP_RESPONSE_CODE_FAILURE`，这是服务端状态码在浏览器里的另一种表达、不是工具链故障——
+所以以 raw 已经拿到的真实状态码为准，两腿给出同一个码，而不是把浏览器腿记成 `ERROR`。
+`SKIP` 的语义仍然保留在纯函数 `ciItemFrom` 里（`ev.Stage != check.JS` 时兜底），
+只是 ci 子命令不再产出这种输入。
 
 ## 输出格式
 
@@ -222,6 +234,16 @@ CI 那边的评论模板不用改。
 
 `evidence`：通过时是命中的开往入口 URL，失败时是判定依据原文（HTTP 状态、错误链等）——诊断就看它，不会被截断。
 `raw_ms` / `js_ms`：抓取与渲染两阶段各自耗时（未进入渲染阶段则无 js_ms）。
+
+`--perf` 额外给出浏览器侧性能指标：
+
+- `get_ms`：GET 响应时长（优先 `responseEnd`，缺省退回 `responseStart`）
+- `fcp_ms`：首次内容绘制（First Contentful Paint）
+- `entry_ms`：首次检索到开往入口的时刻，从发起导航起算
+- `lcp_ms`：最大内容绘制（Largest Contentful Paint）
+- `load_ms`：完全加载完成（`load` 事件 / `loadEventEnd`）
+
+都相对导航起点计时，单位毫秒；事件没发生就不输出该键。单项最长 60s，慢站不会半路中断。
 
 `bot run` 默认的 `--format table` 是人类可读报告：状态分布计数 + 问题站点明细（ID / 判定 / 阶段 / 站点 / 原因）。
 
