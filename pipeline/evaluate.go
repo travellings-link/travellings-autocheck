@@ -57,6 +57,11 @@ func EvaluateURL(ctx context.Context, cdpURL, urlstr string, timeout, jsSettle t
 	if len(opts) > 0 {
 		o = opts[0]
 	}
+	// 过程日志走 Info 级（默认可见）：一条网址在性能模式下要串行跑 3~5 轮、
+	// 每轮最长 60s，没有阶段日志就无法区分「在重试」和「卡住了」。
+	// 出口统一是 pkglog（stderr），stdout 仍只留判定结果，--json 可管道。
+	pkglog.Info().Str("url", urlstr).Int64("timeout_ms", timeout.Milliseconds()).
+		Msg("抓取：发起 HTTP 初审")
 	rawStart := time.Now()
 	rawCtx, cancelRaw := context.WithTimeout(ctx, timeout)
 	p := crawl.Raw(rawCtx, urlstr, timeout)
@@ -65,6 +70,8 @@ func EvaluateURL(ctx context.Context, cdpURL, urlstr string, timeout, jsSettle t
 	out := EvalResult{Stage: check.Raw, Raw: res, RawMS: time.Since(rawStart)}
 	if !res.Escalate && !o.ForceRender {
 		out.Verdict = Verdict{SiteID: 0, URL: urlstr, Status: res.Verdict, Stage: check.Raw, Evidence: res.Evidence}
+		pkglog.Info().Str("url", urlstr).Str("verdict", string(res.Verdict)).
+			Int64("ms", out.RawMS.Milliseconds()).Msg("抓取：已终判，不再起浏览器")
 		return out
 	}
 
@@ -84,12 +91,17 @@ func EvaluateURL(ctx context.Context, cdpURL, urlstr string, timeout, jsSettle t
 	if o.Perf {
 		rounds = crawl.PerfRunsMin
 	}
+	pkglog.Info().Str("url", urlstr).Int("rounds", rounds).Bool("perf", o.Perf).
+		Msg("渲染：升级浏览器")
 	for i := 0; i < rounds || (o.Perf && i < crawl.PerfRunsMax && crawl.PerfUnstable(runs)); i++ {
 		var pf *crawl.Perf
 		var ropts []crawl.RenderOption
 		if o.Perf {
 			pf = &crawl.Perf{}
 			ropts = append(ropts, crawl.WithPerf(pf, 0))
+			pkglog.Info().Str("url", urlstr).Int("round", i+1).
+				Int64("budget_ms", crawl.PerfBudget.Milliseconds()).
+				Msg("渲染：本轮开始（导航预算已放宽）")
 		}
 		rp, rerr := crawl.Rendered(ctx, cdpURL, urlstr, jsSettle, hit, ropts...)
 		if i == 0 {
@@ -103,10 +115,33 @@ func EvaluateURL(ctx context.Context, cdpURL, urlstr string, timeout, jsSettle t
 				runs = append(runs, *pf)
 			}
 		}
+		if o.Perf {
+			ev := pkglog.Info().Str("url", urlstr).Int("round", i+1)
+			if pf != nil {
+				ev = ev.Int64("get_ms", pf.GetMS).Int64("fcp_ms", pf.FCPMS).
+					Int64("entry_ms", pf.EntryMS).Int64("lcp_ms", pf.LCPMS).
+					Int64("load_ms", pf.LoadMS)
+			}
+			if rerr != nil {
+				ev.AnErr("err", rerr).Msg("渲染：本轮失败（半程指标已收）")
+			} else {
+				ev.Msg("渲染：本轮完成")
+			}
+		}
 		// 第一轮就失败（超时/CDP 故障）时不再补测：站点本身没跑起来，
 		// 后面几轮大概率同样失败，白等 N×60s。性能数据取这一轮的半程值。
 		if rerr != nil {
 			break
+		}
+		// 补测判定也说出来：否则「为什么跑了 5 轮」只能靠猜。
+		if o.Perf && i+1 >= rounds && i+1 < crawl.PerfRunsMax {
+			if crawl.PerfUnstable(runs) {
+				pkglog.Info().Str("url", urlstr).Int("rounds", len(runs)).
+					Msg("渲染：各轮波动过大，补测")
+			} else {
+				pkglog.Info().Str("url", urlstr).Int("rounds", len(runs)).
+					Msg("渲染：已稳定，停止补测")
+			}
 		}
 	}
 	out.JSMS = time.Since(jsStart)
@@ -121,6 +156,10 @@ func EvaluateURL(ctx context.Context, cdpURL, urlstr string, timeout, jsSettle t
 			out.Perf = &crawl.Perf{}
 		}
 		out.PerfRuns = len(runs)
+	}
+	if o.Perf {
+		pkglog.Info().Str("url", urlstr).Int("runs", out.PerfRuns).
+			Int64("js_ms", out.JSMS.Milliseconds()).Msg("渲染：性能采样结束")
 	}
 	if err != nil {
 		// 强制渲染会走到 raw 本来终判的站。浏览器对**空 body 的非 2xx** 直接报

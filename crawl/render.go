@@ -307,6 +307,15 @@ func Rendered(ctx context.Context, cdpURL, urlstr string, settle time.Duration, 
 	tick := time.NewTicker(300 * time.Millisecond)
 	defer tick.Stop()
 
+	// 性能模式下一轮最长 PerfBudget（60s），中间不吭声就无法分辨「慢站还在加载」
+	// 与「卡死」。每 10s 报一次进展（readyState + 已耗时 + 入口是否已命中），
+	// 让人能看着日志判断进度；非性能模式不刷屏。
+	var lastBeat time.Time
+	if cfg.perf != nil {
+		log.Info().Str("url", urlstr).Msg("渲染：导航已发起，开始等待 FCP/LCP/load")
+		lastBeat = time.Now()
+	}
+
 	// oneShot 一次往返同时取 links/location/readyState，避免多次独立 CDP 往返。
 	type snapshot struct {
 		Links []string `json:"links"`
@@ -331,14 +340,23 @@ func Rendered(ctx context.Context, cdpURL, urlstr string, settle time.Duration, 
 	loaded := false
 	// finish 收尾：补一次 HTML 让 specialCases 签名匹配生效，留作证据。
 	finish := func() (check.Page, error) {
+		if cfg.perf != nil {
+			// finish 的所有调用点都以 loaded=true 为前提，这里说 readyState 而不是
+			// 「已到达 load」：loadEventEnd 偶尔晚一拍才有值，日志先于指标落地。
+			log.Info().Str("url", urlstr).Bool("loaded", loaded).
+				Int64("elapsed_ms", time.Since(navStart).Milliseconds()).
+				Msg("渲染：收尾，读取性能指标")
+		}
 		p.HTML = grabOuterHTML(navCtx)
 		if cfg.perf != nil {
 			// load 已到（或预算耗尽）。首帧绘制发生在 load 之后的下一个渲染帧，
 			// 立刻读往往还是 0——这里最多再等 2s 让 paint 条目落地。
+			// loadEventEnd 也会晚一拍才有值（实测 readyState 已 complete 时仍读到 0），
+			// 同样纳入这段短重读，否则一轮的 load 会被记成「没采到」。
 			readPerf(navCtx, cfg.perf)
-			if cfg.perf.FCPMS == 0 {
+			if cfg.perf.FCPMS == 0 || cfg.perf.LoadMS == 0 {
 				waitCtx, wcancel := context.WithTimeout(navCtx, 2*time.Second)
-				for cfg.perf.FCPMS == 0 && waitCtx.Err() == nil {
+				for (cfg.perf.FCPMS == 0 || cfg.perf.LoadMS == 0) && waitCtx.Err() == nil {
 					time.Sleep(100 * time.Millisecond)
 					readPerf(waitCtx, cfg.perf)
 				}
@@ -378,6 +396,18 @@ func Rendered(ctx context.Context, cdpURL, urlstr string, settle time.Duration, 
 				}
 			}
 		}
+		// 性能模式心跳：每 10s 一行，说明仍在等、当前 readyState 与已耗时。
+		if cfg.perf != nil && time.Since(lastBeat) >= 10*time.Second {
+			lastBeat = time.Now()
+			ready := ""
+			if errS == nil {
+				ready = snap.Ready
+			}
+			log.Info().Str("url", urlstr).Str("ready", ready).
+				Int64("elapsed_ms", time.Since(navStart).Milliseconds()).
+				Bool("entry", cfg.perf.EntryMS > 0).
+				Msg("渲染：仍在等待加载完成")
+		}
 		select {
 		case <-deadline:
 			// 命中窗口结束：已加载完整 → 确实没有入口，判 LOST；
@@ -400,6 +430,11 @@ func Rendered(ctx context.Context, cdpURL, urlstr string, settle time.Duration, 
 					if cfg.perf.DocStatus > 0 {
 						p.Status = cfg.perf.DocStatus
 					}
+					log.Warn().Str("url", urlstr).
+						Int64("elapsed_ms", time.Since(navStart).Milliseconds()).
+						Int64("budget_ms", navBudget.Milliseconds()).
+						Int64("get_ms", cfg.perf.GetMS).Int64("fcp_ms", cfg.perf.FCPMS).
+						Msg("渲染：预算耗尽仍未到 load，只带走已发生的指标")
 				}
 				return p, fmt.Errorf("navigate: %w (page never reached load)",
 					navCtx.Err())
