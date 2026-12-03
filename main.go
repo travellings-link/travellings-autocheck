@@ -121,17 +121,38 @@ func checkCmd() *cobra.Command {
 			// 塞进定宽单元格会被截断——而诊断恰恰需要完整原文。
 			// 所以 evidence 单独占一块，按终端宽度自动换行。
 			r := ui.NewReporter(os.Stdout)
-			short := []string{"url", "verdict", "stage", "raw_ms", "js_ms",
-				"get_ms", "get_ms_range", "fcp_ms", "fcp_ms_range",
-				"entry_ms", "entry_ms_range", "lcp_ms", "lcp_ms_range",
-				"load_ms", "load_ms_range", "perf_runs"}
-			rows := make([]table.Row, 0, len(short))
-			for _, k := range short {
-				v, ok := out[k]
-				if !ok {
-					continue
+			base := []string{"url", "verdict", "stage", "raw_ms", "js_ms"}
+			rows := make([]table.Row, 0, 16)
+			for _, k := range base {
+				if v, ok := out[k]; ok {
+					rows = append(rows, table.Row{k, fmt.Sprint(v)})
 				}
-				rows = append(rows, table.Row{k, fmt.Sprint(v)})
+			}
+			// 性能指标把中位数和离散区间并成一行：一行一个指标，不用在
+			// get_ms 与 get_ms_range 之间来回找对应关系。JSON 里仍是独立键
+			// （数值归数值、区间归区间），脚本消费不受影响。
+			if ev.Perf != nil {
+				metric := func(name string, v int64, r [2]int64) {
+					if v <= 0 {
+						return
+					}
+					val := fmt.Sprintf("%dms", v)
+					if s := rangeStr(r); s != "" {
+						val += fmt.Sprintf("（各轮 %s ms）", s)
+					}
+					rows = append(rows, table.Row{name, val})
+				}
+				sp := ev.PerfSpread
+				var zero crawl.PerfSpread
+				if sp == nil {
+					sp = &zero
+				}
+				metric("get_ms", ev.Perf.GetMS, sp.GetMS)
+				metric("fcp_ms", ev.Perf.FCPMS, sp.FCPMS)
+				metric("entry_ms", ev.Perf.EntryMS, sp.EntryMS)
+				metric("lcp_ms", ev.Perf.LCPMS, sp.LCPMS)
+				metric("load_ms", ev.Perf.LoadMS, sp.LoadMS)
+				rows = append(rows, table.Row{"perf_runs", fmt.Sprint(ev.PerfRuns)})
 			}
 			r.Block(ui.NewTable([]table.Column{
 				// 14 列宽是为了容下 get_ms_range 这类带范围后缀的键名，别被截成省略号。
