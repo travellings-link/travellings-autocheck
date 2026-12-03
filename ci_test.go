@@ -87,10 +87,11 @@ func TestCIOutputShape(t *testing.T) {
 // 性能字段：只有采集到才出现（omitempty），键名与 CI 评论端约定一致。
 func TestCIItemFromPerf(t *testing.T) {
 	ev := pipeline.EvalResult{
-		Stage:   check.JS,
-		Raw:     check.Result{Verdict: check.Run, Evidence: "https://travellings.link"},
-		Verdict: pipeline.Verdict{Status: check.Run},
-		Perf:    &crawl.Perf{GetMS: 120, FCPMS: 300, EntryMS: 410, LCPMS: 900, LoadMS: 1200},
+		Stage:    check.JS,
+		Raw:      check.Result{Verdict: check.Run, Evidence: "https://travellings.link"},
+		Verdict:  pipeline.Verdict{Status: check.Run},
+		Perf:     &crawl.Perf{GetMS: 120, FCPMS: 300, EntryMS: 410, LCPMS: 900, LoadMS: 1200},
+		PerfRuns: 3,
 	}
 	item := ciItemFrom(ev)
 	if item.Perf == nil {
@@ -99,6 +100,9 @@ func TestCIItemFromPerf(t *testing.T) {
 	if item.Perf.GetMS != 120 || item.Perf.FCPMS != 300 || item.Perf.EntryMS != 410 ||
 		item.Perf.LCPMS != 900 || item.Perf.LoadMS != 1200 {
 		t.Errorf("perf 字段映射错误：%+v", *item.Perf)
+	}
+	if item.Perf.Runs != 3 {
+		t.Errorf("采样轮数应透传，实际 %d", item.Perf.Runs)
 	}
 
 	// 未采集：整个 perf 字段不出现，老结构逐字不变。

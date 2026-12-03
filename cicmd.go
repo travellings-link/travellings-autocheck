@@ -43,6 +43,9 @@ type ciPerf struct {
 	EntryMS int64 `json:"entryMs,omitempty"`
 	LCPMS   int64 `json:"lcpMs,omitempty"`
 	LoadMS  int64 `json:"loadMs,omitempty"`
+	// Runs 是纳入归并的采样轮数，上面的数字是这些轮次的中位数。
+	// 单次采样波动能到 3~4 倍，写成中位数才可比；轮数一并给出，好判断可信度。
+	Runs int `json:"runs,omitempty"`
 }
 
 type ciItem struct {
@@ -89,6 +92,7 @@ func ciItemFrom(ev pipeline.EvalResult) ciItem {
 			EntryMS: ev.Perf.EntryMS,
 			LCPMS:   ev.Perf.LCPMS,
 			LoadMS:  ev.Perf.LoadMS,
+			Runs:    ev.PerfRuns,
 		}
 	}
 	return item

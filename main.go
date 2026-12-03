@@ -100,6 +100,8 @@ func checkCmd() *cobra.Command {
 				if ev.Perf.EntryMS > 0 {
 					out["entry_ms"] = ev.Perf.EntryMS
 				}
+				// 采样轮数：这是中位数，看看它是几轮里得出的。
+				out["perf_runs"] = ev.PerfRuns
 			}
 			if asJSON {
 				_ = json.NewEncoder(os.Stdout).Encode(out)
@@ -110,7 +112,7 @@ func checkCmd() *cobra.Command {
 			// 所以 evidence 单独占一块，按终端宽度自动换行。
 			r := ui.NewReporter(os.Stdout)
 			short := []string{"url", "verdict", "stage", "raw_ms", "js_ms",
-				"get_ms", "fcp_ms", "entry_ms", "lcp_ms", "load_ms"}
+				"get_ms", "fcp_ms", "entry_ms", "lcp_ms", "load_ms", "perf_runs"}
 			rows := make([]table.Row, 0, len(short))
 			for _, k := range short {
 				v, ok := out[k]

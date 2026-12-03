@@ -10,6 +10,7 @@ package crawl
 import (
 	"context"
 	"encoding/json"
+	"sort"
 	"time"
 
 	"github.com/chromedp/chromedp"
@@ -131,4 +132,110 @@ func readPerf(ctx context.Context, pf *Perf) {
 	pf.DocStatus = int(s.Status)
 	log.Debug().Int64("get", pf.GetMS).Int64("fcp", pf.FCPMS).Int64("lcp", pf.LCPMS).
 		Int64("load", pf.LoadMS).Msg("性能指标")
+}
+
+// 单站点性能采样轮数：至少跑 PerfRunsMin 轮取中位数，波动过大再补到 PerfRunsMax 轮。
+//
+// 为什么不是 1 轮：实测同一站点连测 5 次，load_ms 的极差能到 3.6x、
+// get_ms 到 4.3x（CDN 命中与否、浏览器启动抖动、对端瞬时负载都在变）。
+// 单次采样只是一个随机点，中位数才是「这个站大概多快」的可比数字。
+const (
+	PerfRunsMin = 3
+	PerfRunsMax = 5
+)
+
+// 判定「这一轮采样够不够稳」的两个条件，两个都超才算不稳。
+//
+//   - PerfTolerance：相对极差 (max-min)/median > 0.5，即中位数上下各 25% 以外；
+//   - PerfNoiseMS：绝对极差 (max-min) > 100ms。
+//
+// 为什么要有绝对下限：快站的 load 可能只有 20~60ms，绝对差 40ms 也能凑出 2x
+// 的相对极差，把纯噪声判成「不稳」进而每站都补测到 5 轮，白白多花几十秒。
+// 只有绝对差真正可观时才值得再测。
+const (
+	PerfTolerance = 0.5
+	PerfNoiseMS   = 100
+)
+
+// perfField 是一个参与归并的指标：怎么取、怎么写回。集中在这里，
+// 新增指标只改这一处，MedianPerf / PerfUnstable 都不用动。
+type perfField struct {
+	get func(Perf) int64
+	set func(*Perf, int64)
+}
+
+func perfFields() []perfField {
+	return []perfField{
+		{func(p Perf) int64 { return p.GetMS }, func(p *Perf, v int64) { p.GetMS = v }},
+		{func(p Perf) int64 { return p.FCPMS }, func(p *Perf, v int64) { p.FCPMS = v }},
+		{func(p Perf) int64 { return p.EntryMS }, func(p *Perf, v int64) { p.EntryMS = v }},
+		{func(p Perf) int64 { return p.LCPMS }, func(p *Perf, v int64) { p.LCPMS = v }},
+		{func(p Perf) int64 { return p.LoadMS }, func(p *Perf, v int64) { p.LoadMS = v }},
+	}
+}
+
+// positives 取某字段在全部轮次里的有效值（>0）并升序排好。
+//
+// 0 表示这一轮没采到，是缺失而不是「0 毫秒」，不参与中位数与极差。
+func positives(runs []Perf, get func(Perf) int64) []int64 {
+	vals := make([]int64, 0, len(runs))
+	for _, r := range runs {
+		if v := get(r); v > 0 {
+			vals = append(vals, v)
+		}
+	}
+	sort.Slice(vals, func(i, j int) bool { return vals[i] < vals[j] })
+	return vals
+}
+
+// median 取中位数；偶数个取上中位（偏保守，不挑偏快的下中位）。
+func median(sorted []int64) int64 {
+	if len(sorted) == 0 {
+		return 0
+	}
+	return sorted[len(sorted)/2]
+}
+
+// MedianPerf 把多轮采样归并成一条：逐字段取中位数。
+//
+// 中位数天然抗离群，不做剔除——两个点时的剔除去掉哪个都能自圆其说，
+// 反而把判断权交给了随意选的规则。补测才是处理不稳的手段。
+func MedianPerf(runs []Perf) Perf {
+	switch len(runs) {
+	case 0:
+		return Perf{}
+	case 1:
+		return runs[0]
+	}
+	out := Perf{}
+	for _, f := range perfFields() {
+		f.set(&out, median(positives(runs, f.get)))
+	}
+	// DocStatus 不参与归并：取任一轮的确定值即可（同一个站各轮应当一致）。
+	for _, r := range runs {
+		if r.DocStatus > 0 {
+			out.DocStatus = r.DocStatus
+			break
+		}
+	}
+	return out
+}
+
+// PerfUnstable 判断多轮采样是否波动过大、值得补测。
+//
+// 任一字段 (max-min)/median > PerfTolerance 就算不稳。某字段有效值不足 2 个时
+// 无从比较，跳过——否则某一轮缺这个指标就会触发无限补测。
+func PerfUnstable(runs []Perf) bool {
+	for _, f := range perfFields() {
+		vals := positives(runs, f.get)
+		if len(vals) < 2 {
+			continue
+		}
+		mn, mx := vals[0], vals[len(vals)-1]
+		delta := mx - mn
+		if mid := median(vals); mid > 0 && delta > PerfNoiseMS && float64(delta)/float64(mid) > PerfTolerance {
+			return true
+		}
+	}
+	return false
 }

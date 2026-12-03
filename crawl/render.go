@@ -12,6 +12,7 @@ import (
 
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/emulation"
+	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
@@ -236,6 +237,13 @@ func Rendered(ctx context.Context, cdpURL, urlstr string, settle time.Duration, 
 		if _, err := chromedp.Call(setupCtx, page.AddScriptToEvaluateOnNewDocument,
 			page.AddScriptToEvaluateOnNewDocumentParams{Source: perfInstallJS}); err != nil {
 			return p, fmt.Errorf("install perf observer: %w", err)
+		}
+		// 关掉浏览器 HTTP 缓存。同一浏览器里先前跑过这个站，资源就会命中本地缓存，
+		// 第二轮起明显变快——多轮取中位数就变成了「冷启动 + 若干次热启动」的混合，
+		// 数字没有可比性。关掉之后每轮都是冷启动，中位数才是站点真实代价。
+		if _, err := chromedp.Call(setupCtx, network.SetCacheDisabled,
+			network.SetCacheDisabledParams{CacheDisabled: true}); err != nil {
+			return p, fmt.Errorf("disable cache: %w", err)
 		}
 	}
 	// 不要用 network.SetExtraHTTPHeaders 全局注入 Referer。

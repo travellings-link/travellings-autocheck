@@ -32,7 +32,10 @@ type EvalResult struct {
 	RawMS time.Duration
 	JSMS  time.Duration
 	// Perf 是浏览器侧性能指标；只有开了性能采集且真的起过浏览器才有值。
+	// 多轮采样时为各轮中位数，见 crawl.MedianPerf。
 	Perf *crawl.Perf
+	// PerfRuns 是实际纳入归并的采样轮数（0 表示一轮都没采到）。
+	PerfRuns int
 }
 
 // EvalOptions 是 EvaluateURL 的可选行为，零值即原有语义。
@@ -64,19 +67,56 @@ func EvaluateURL(ctx context.Context, cdpURL, urlstr string, timeout, jsSettle t
 	}
 
 	// 升级渲染：raw 只说明「页面原文里没找到」，SPA 的内容要浏览器挂载后才可见。
+	//
+	// 性能模式下同一站点要跑多轮取中位数：单次采样只是随机点（实测 load_ms 极差
+	// 能到 3.6x）。判定结论取第一轮（各轮口径一致），性能指标取全部轮次的中位数，
+	// 波动过大时补测到 PerfRunsMax 轮。
 	jsStart := time.Now()
-	var pf *crawl.Perf
-	var ropts []crawl.RenderOption
+	hit := func(pp check.Page) bool { _, ok := check.MatchTravellings(pp); return ok }
+	var (
+		p2   check.Page
+		err  error
+		runs []crawl.Perf
+	)
+	rounds := 1
 	if o.Perf {
-		pf = &crawl.Perf{}
-		ropts = append(ropts, crawl.WithPerf(pf, 0))
+		rounds = crawl.PerfRunsMin
 	}
-	p2, err := crawl.Rendered(ctx, cdpURL, urlstr, jsSettle,
-		func(pp check.Page) bool { _, ok := check.MatchTravellings(pp); return ok }, ropts...)
+	for i := 0; i < rounds || (o.Perf && i < crawl.PerfRunsMax && crawl.PerfUnstable(runs)); i++ {
+		var pf *crawl.Perf
+		var ropts []crawl.RenderOption
+		if o.Perf {
+			pf = &crawl.Perf{}
+			ropts = append(ropts, crawl.WithPerf(pf, 0))
+		}
+		rp, rerr := crawl.Rendered(ctx, cdpURL, urlstr, jsSettle, hit, ropts...)
+		if i == 0 {
+			// 结论以第一轮为准：多轮只为了让性能数字更稳，不是为了让判定更宽松。
+			p2, err = rp, rerr
+		}
+		if o.Perf {
+			// 失败轮次也收：半程指标（可能只有 get/fcp）仍有价值，MedianPerf 会
+			// 忽略没采到的字段。整轮一个都没采到时不入列，免得拉低样本数。
+			if pf != nil && (pf.GetMS > 0 || pf.FCPMS > 0 || pf.LoadMS > 0) {
+				runs = append(runs, *pf)
+			}
+		}
+		// 第一轮就失败（超时/CDP 故障）时不再补测：站点本身没跑起来，
+		// 后面几轮大概率同样失败，白等 N×60s。性能数据取这一轮的半程值。
+		if rerr != nil {
+			break
+		}
+	}
 	out.JSMS = time.Since(jsStart)
 	out.Stage = check.JS
 	if o.Perf {
-		out.Perf = pf
+		if len(runs) > 0 {
+			merged := crawl.MedianPerf(runs)
+			out.Perf = &merged
+		} else {
+			out.Perf = &crawl.Perf{}
+		}
+		out.PerfRuns = len(runs)
 	}
 	if err != nil {
 		// 强制渲染会走到 raw 本来终判的站。浏览器对**空 body 的非 2xx** 直接报
