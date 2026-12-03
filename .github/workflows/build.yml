@@ -28,13 +28,38 @@ jobs:
   # 版本号规则对齐 AstraSchedule/desktop：YYYYMM.D.N（UTC 年月.无前导零日.run_number）。
   # 只在独立 job 算一次、经 output 共享——各任务自取日期会在跨午夜时分裂。
   version:
-    if: ${{ github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'docs') }}
+    if: ${{ github.event_name == 'push' }}
     needs: test
     runs-on: ubuntu-latest
     outputs:
       ver: ${{ steps.compute.outputs.ver }}
+      release: ${{ steps.scope.outputs.release }}
     steps:
+      # 判断本次推送要不要发布。原先只看 head 提交的信息，一次推送里
+      # 「先 feat 后 docs」时 head 是 docs，整轮构建被跳过——代码合进去了却没有产物
+      # （实测：日志功能随 docs 提交收尾的推送进 main，release 停在旧版本）。
+      # 改为看整段推送区间：全部是 docs 才跳过，只要有一条非 docs 就必须构建。
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: scope
+        name: 判断本次推送是否只有 docs 提交
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: |
+          range="$BEFORE..$AFTER"
+          if [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
+            range="$AFTER"
+          fi
+          if git log --format=%s "$range" | grep -qv "^docs"; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "本次推送只有 docs 提交，跳过构建与发布"
+          fi
       - id: compute
+        if: steps.scope.outputs.release == 'true'
         name: Compute rolling version
         run: |
           ym=$(date -u +%Y%m)
@@ -42,7 +67,7 @@ jobs:
           echo "ver=${ym}.${dd}.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
 
   build:
-    if: ${{ github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'docs') }}
+    if: ${{ github.event_name == 'push' && needs.version.outputs.release == 'true' }}
     needs: [test, version]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -80,7 +105,7 @@ jobs:
           path: dist/*
 
   publish_release:
-    if: ${{ github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'docs') }}
+    if: ${{ github.event_name == 'push' && needs.version.outputs.release == 'true' }}
     needs: [build, version]
     permissions:
       contents: write
