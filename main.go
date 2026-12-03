@@ -102,6 +102,16 @@ func checkCmd() *cobra.Command {
 				}
 				// 采样轮数：这是中位数，看看它是几轮里得出的。
 				out["perf_runs"] = ev.PerfRuns
+				// 离散度：每个指标的最小..最大值。中位数没有波动范围就没有可信度。
+				if ev.PerfSpread != nil {
+					out["get_ms_range"] = rangeStr(ev.PerfSpread.GetMS)
+					out["fcp_ms_range"] = rangeStr(ev.PerfSpread.FCPMS)
+					out["lcp_ms_range"] = rangeStr(ev.PerfSpread.LCPMS)
+					out["load_ms_range"] = rangeStr(ev.PerfSpread.LoadMS)
+					if ev.Perf.EntryMS > 0 {
+						out["entry_ms_range"] = rangeStr(ev.PerfSpread.EntryMS)
+					}
+				}
 			}
 			if asJSON {
 				_ = json.NewEncoder(os.Stdout).Encode(out)
@@ -112,7 +122,9 @@ func checkCmd() *cobra.Command {
 			// 所以 evidence 单独占一块，按终端宽度自动换行。
 			r := ui.NewReporter(os.Stdout)
 			short := []string{"url", "verdict", "stage", "raw_ms", "js_ms",
-				"get_ms", "fcp_ms", "entry_ms", "lcp_ms", "load_ms", "perf_runs"}
+				"get_ms", "get_ms_range", "fcp_ms", "fcp_ms_range",
+				"entry_ms", "entry_ms_range", "lcp_ms", "lcp_ms_range",
+				"load_ms", "load_ms_range", "perf_runs"}
 			rows := make([]table.Row, 0, len(short))
 			for _, k := range short {
 				v, ok := out[k]
@@ -122,7 +134,8 @@ func checkCmd() *cobra.Command {
 				rows = append(rows, table.Row{k, fmt.Sprint(v)})
 			}
 			r.Block(ui.NewTable([]table.Column{
-				{Title: "字段", Width: 10},
+				// 14 列宽是为了容下 get_ms_range 这类带范围后缀的键名，别被截成省略号。
+				{Title: "字段", Width: 14},
 				{Title: "值", Width: 70},
 			}, rows).View())
 
@@ -457,4 +470,12 @@ func runOnce(ctx context.Context, cfg runConfig) error {
 	}
 	notify(written)
 	return nil
+}
+
+// rangeStr 把 [最小,最大] 渲染成 "min..max"；空极差返回空串（表格里省略该行）。
+func rangeStr(r [2]int64) string {
+	if r[0] <= 0 && r[1] <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d..%d", r[0], r[1])
 }

@@ -34,6 +34,8 @@ type EvalResult struct {
 	// Perf 是浏览器侧性能指标；只有开了性能采集且真的起过浏览器才有值。
 	// 多轮采样时为各轮中位数，见 crawl.MedianPerf。
 	Perf *crawl.Perf
+	// PerfSpread 是各指标在采样轮次里的极差，用来说明 Perf 那份中位数有多稳。
+	PerfSpread *crawl.PerfSpread
 	// PerfRuns 是实际纳入归并的采样轮数（0 表示一轮都没采到）。
 	PerfRuns int
 }
@@ -112,7 +114,9 @@ func EvaluateURL(ctx context.Context, cdpURL, urlstr string, timeout, jsSettle t
 	if o.Perf {
 		if len(runs) > 0 {
 			merged := crawl.MedianPerf(runs)
+			spread := crawl.SpreadPerf(runs)
 			out.Perf = &merged
+			out.PerfSpread = &spread
 		} else {
 			out.Perf = &crawl.Perf{}
 		}

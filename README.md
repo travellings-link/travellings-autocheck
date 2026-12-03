@@ -187,6 +187,11 @@ raw 阶段就命中入口、或早已按状态码终判的站，也要进浏览�
 补测，最多 5 轮。`perf_runs` 给出实际归并的轮数。同一浏览器里会先关掉 HTTP 缓存，
 保证每轮都是冷启动、数字可比。
 
+**离散度**：每个指标还会给出 `*_range`（该指标在各轮里的最小~最大值），例如
+`"get_ms_range":"422..983"`。这是必读信息而不是装饰——用 10 轮实测样本做 bootstrap，
+5 轮中位数的 90% 带宽约 ±31%（快站更宽），只看中位数会把它当成精确毫秒数。
+各轮数值完全一致时该键照常输出（最小=最大），说明这次测得稳。
+
 ### ci
 
 把「一个网址是否仍挂有开往入口」的检查结果，按 travellings 仓 `issue-open.yml` 消费的
@@ -207,7 +212,7 @@ bot ci https://example.com
 ```
 
 ```json
-{"results":{"https://example.com":{"browserCheck":{"status":"LOST"},"axiosCheck":{"status":"LOST","failedReason":"no entry in raw html"},"perf":{"getMs":618,"fcpMs":660,"lcpMs":1252,"loadMs":1238}}}}
+{"results":{"https://khbit.cn":{"browserCheck":{"status":"403"},"axiosCheck":{"status":"LOST","failedReason":"no entry in raw html"},"perf":{"getMs":27,"fcpMs":124,"lcpMs":124,"loadMs":74,"runs":3,"getRange":[23,65],"fcpRange":[80,128],"lcpRange":[80,128],"loadRange":[65,75]}}}}
 ```
 
 两腿字段名与 bot 逐字一致（`axiosCheck` 带 `failedReason`，RUN 时为 `null`；`browserCheck` 只有 `status`），
@@ -218,6 +223,8 @@ CI 那边的评论模板不用改。
   所以正常情况下不会是 `SKIP`，每条评论都能带上真实性能数据。
 - `perf` —— 浏览器侧性能指标，只有真的采到 `getMs` 时才出现；渲染腿整体失败则整块省略。
   字段 `getMs` / `fcpMs` / `entryMs` / `lcpMs` / `loadMs`，未发生的指标不输出键。
+  `runs` 是采样轮数（这些数字是各轮中位数），`*Range` 是各轮 `[最小,最大]`；
+  极差为 0（各轮完全一致）时不带 `*Range`，免得稳定站被无信息量的区间刷屏。
 
 本仓的判定流程对非 2xx 是终判不升级的（同一台服务器、同一份证书，换客户端不会变），
 但 ci 子命令为了性能指标会强制跑浏览器腿。此时浏览器对**空 body 的非 2xx** 直接报
@@ -253,9 +260,11 @@ CI 那边的评论模板不用改。
 - `load_ms`：完全加载完成（`load` 事件 / `loadEventEnd`）
 
 - `perf_runs`：实际纳入归并的采样轮数（默认 3，波动大补测到 5）
+- `*_range`：对应指标的 `"最小..最大"`（如 `get_ms_range`），说明中位数有多稳
 
 都相对导航起点计时，单位毫秒；事件没发生就不输出该键。单项最长 60s，慢站不会半路中断。
-上面的数字是**多轮中位数**，不是某一次采样的瞬时值；`perf_runs` 说明它是几轮得出的。
+上面的数字是**多轮中位数**，不是某一次采样的瞬时值；`perf_runs` 说明它是几轮得出的，
+`*_range` 说明这个中位数本身波动多大。
 
 `bot run` 默认的 `--format table` 是人类可读报告：状态分布计数 + 问题站点明细（ID / 判定 / 阶段 / 站点 / 原因）。
 

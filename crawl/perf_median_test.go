@@ -55,3 +55,29 @@ func TestPerfUnstable(t *testing.T) {
 		t.Error("单值样本应视为稳定")
 	}
 }
+
+// 离散度：极差取各轮最小/最大；没有有效值的字段保持 0。
+func TestSpreadPerf(t *testing.T) {
+	runs := []Perf{
+		{GetMS: 100, FCPMS: 200, LoadMS: 900},
+		{GetMS: 120, LoadMS: 1200},
+		{GetMS: 5000, FCPMS: 220, LoadMS: 950},
+	}
+	sp := SpreadPerf(runs)
+	if sp.GetMS != [2]int64{100, 5000} {
+		t.Errorf("GetMS 极差应为 [100,5000]，实际 %v", sp.GetMS)
+	}
+	// 只有一轮有 FCP：极差是它自己，而非 [0,220]。
+	if sp.FCPMS != [2]int64{200, 220} {
+		t.Errorf("FCPMS 极差应只看有效值 [200,220]，实际 %v", sp.FCPMS)
+	}
+	if sp.LoadMS != [2]int64{900, 1200} {
+		t.Errorf("LoadMS 极差应为 [900,1200]，实际 %v", sp.LoadMS)
+	}
+	if sp.EntryMS != [2]int64{0, 0} {
+		t.Errorf("未采集的 EntryMS 应为零值，实际 %v", sp.EntryMS)
+	}
+	if empty := SpreadPerf(nil); empty != (PerfSpread{}) {
+		t.Errorf("空输入应返回零值，实际 %+v", empty)
+	}
+}

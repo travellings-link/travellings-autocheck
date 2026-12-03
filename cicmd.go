@@ -46,6 +46,13 @@ type ciPerf struct {
 	// Runs 是纳入归并的采样轮数，上面的数字是这些轮次的中位数。
 	// 单次采样波动能到 3~4 倍，写成中位数才可比；轮数一并给出，好判断可信度。
 	Runs int `json:"runs,omitempty"`
+	// 各指标在采样轮次中的 [最小,最大]，说明中位数有多稳。
+	// 只在多变观测到差异（最小!=最大）时才带，稳定站不刷屏。
+	GetRange   *[2]int64 `json:"getRange,omitempty"`
+	FCPRange   *[2]int64 `json:"fcpRange,omitempty"`
+	EntryRange *[2]int64 `json:"entryRange,omitempty"`
+	LCPRange   *[2]int64 `json:"lcpRange,omitempty"`
+	LoadRange  *[2]int64 `json:"loadRange,omitempty"`
 }
 
 type ciItem struct {
@@ -94,8 +101,24 @@ func ciItemFrom(ev pipeline.EvalResult) ciItem {
 			LoadMS:  ev.Perf.LoadMS,
 			Runs:    ev.PerfRuns,
 		}
+		if sp := ev.PerfSpread; sp != nil {
+			item.Perf.GetRange = spreadPtr(sp.GetMS)
+			item.Perf.FCPRange = spreadPtr(sp.FCPMS)
+			item.Perf.EntryRange = spreadPtr(sp.EntryMS)
+			item.Perf.LCPRange = spreadPtr(sp.LCPMS)
+			item.Perf.LoadRange = spreadPtr(sp.LoadMS)
+		}
 	}
 	return item
+}
+
+// spreadPtr 把极差转成可选字段：最小==最大说明各轮一致，不带出去——
+// 稳定站不该因为一条无信息量的区间把评论撑长。
+func spreadPtr(r [2]int64) *[2]int64 {
+	if r[0] <= 0 || r[0] == r[1] {
+		return nil
+	}
+	return &r
 }
 
 func ciCmd() *cobra.Command {

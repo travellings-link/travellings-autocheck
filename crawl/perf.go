@@ -160,17 +160,31 @@ const (
 // perfField 是一个参与归并的指标：怎么取、怎么写回。集中在这里，
 // 新增指标只改这一处，MedianPerf / PerfUnstable 都不用动。
 type perfField struct {
-	get func(Perf) int64
-	set func(*Perf, int64)
+	get       func(Perf) int64
+	set       func(*Perf, int64)
+	setSpread func(*PerfSpread, [2]int64)
 }
 
 func perfFields() []perfField {
+	f := func(get func(Perf) int64, set func(*Perf, int64), spread func(*PerfSpread, [2]int64)) perfField {
+		return perfField{get: get, set: set, setSpread: spread}
+	}
 	return []perfField{
-		{func(p Perf) int64 { return p.GetMS }, func(p *Perf, v int64) { p.GetMS = v }},
-		{func(p Perf) int64 { return p.FCPMS }, func(p *Perf, v int64) { p.FCPMS = v }},
-		{func(p Perf) int64 { return p.EntryMS }, func(p *Perf, v int64) { p.EntryMS = v }},
-		{func(p Perf) int64 { return p.LCPMS }, func(p *Perf, v int64) { p.LCPMS = v }},
-		{func(p Perf) int64 { return p.LoadMS }, func(p *Perf, v int64) { p.LoadMS = v }},
+		f(func(p Perf) int64 { return p.GetMS },
+			func(p *Perf, v int64) { p.GetMS = v },
+			func(s *PerfSpread, v [2]int64) { s.GetMS = v }),
+		f(func(p Perf) int64 { return p.FCPMS },
+			func(p *Perf, v int64) { p.FCPMS = v },
+			func(s *PerfSpread, v [2]int64) { s.FCPMS = v }),
+		f(func(p Perf) int64 { return p.EntryMS },
+			func(p *Perf, v int64) { p.EntryMS = v },
+			func(s *PerfSpread, v [2]int64) { s.EntryMS = v }),
+		f(func(p Perf) int64 { return p.LCPMS },
+			func(p *Perf, v int64) { p.LCPMS = v },
+			func(s *PerfSpread, v [2]int64) { s.LCPMS = v }),
+		f(func(p Perf) int64 { return p.LoadMS },
+			func(p *Perf, v int64) { p.LoadMS = v },
+			func(s *PerfSpread, v [2]int64) { s.LoadMS = v }),
 	}
 }
 
@@ -238,4 +252,30 @@ func PerfUnstable(runs []Perf) bool {
 		}
 	}
 	return false
+}
+
+// PerfSpread 是各指标在采样轮次中的 [最小值, 最大值]。
+//
+// 为什么必须给：实测同一站点 10 轮 load 从 803ms 到 2757ms，5 轮中位数相对
+// 真值的 90% 带宽约 ±31%。只报中位数会让人以为那是精确毫秒数；带上极差才能
+// 区分「这个站大概多快」与「这次测得多准」。没有有效值的字段保持 [0,0]。
+type PerfSpread struct {
+	GetMS   [2]int64 `json:"getMs"`
+	FCPMS   [2]int64 `json:"fcpMs"`
+	EntryMS [2]int64 `json:"entryMs"`
+	LCPMS   [2]int64 `json:"lcpMs"`
+	LoadMS  [2]int64 `json:"loadMs"`
+}
+
+// SpreadPerf 统计各字段在采样轮次里的极差。
+func SpreadPerf(runs []Perf) PerfSpread {
+	var out PerfSpread
+	for _, f := range perfFields() {
+		vals := positives(runs, f.get)
+		if len(vals) == 0 {
+			continue
+		}
+		f.setSpread(&out, [2]int64{vals[0], vals[len(vals)-1]})
+	}
+	return out
 }
