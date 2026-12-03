@@ -237,7 +237,10 @@ CI 那边的评论模板不用改。
 
 `--perf` 额外给出浏览器侧性能指标：
 
-- `get_ms`：GET 响应时长（优先 `responseEnd`，缺省退回 `responseStart`）
+- `get_ms`：GET 响应时长（优先 `responseEnd`，缺省退回 `responseStart`）。**它和 `raw_ms` 不是同一个数**：
+  `raw_ms` 是抓取阶段（Go 客户端）的整段墙钟耗时，含 DNS/TLS/读完 body/正则提取链接；
+  `get_ms` 是浏览器自己 Navigation Timing 里的 `responseEnd`，相对浏览器导航起点。
+  两者是两条独立连接上的两次请求，各自的 DNS/TLS 缓存状态也不同，不要互相校验。
 - `fcp_ms`：首次内容绘制（First Contentful Paint）
 - `entry_ms`：首次检索到开往入口的时刻，从发起导航起算
 - `lcp_ms`：最大内容绘制（Largest Contentful Paint）
