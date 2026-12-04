@@ -514,10 +514,24 @@ func probeRemote(ctx context.Context, cdpURL string) (err error) {
 
 // localAllocator 用 chromedp 默认的 ExecAllocator 启动本地无头浏览器。
 // 需要在 PATH 或标准安装路径上能找到 Chrome/Chromium。
+//
+// 必须带 --no-sandbox。这条本地腿在生产上很少用到（生产推荐 Obscura，见 README），
+// 真正的使用者是 CI 与临时机器；而 GitHub Actions 的 runner 关掉了 unprivileged
+// userns，Chrome 的 zygote 会在**启动阶段**直接 FATAL：
+//
+//	No usable sandbox! If you are running on Ubuntu 23.10+ ...
+//
+// 这时还没开始导航，get/fcp/entry 全为 0，ci 会把整条浏览器腿写成 ERROR——
+// 站点本身可能完全正常（issue #4146 就是这样）。旧 Node 版 bot 一直显式传
+// --no-sandbox（tmp/travellings-bot/src/methods/browser.ts:87），这里补齐同一约定。
+//
+// 代价：本地自启的 Chrome 不再有进程沙箱。它只渲染巡查目标页面、不加载本地文件，
+// 且仅在外部 CDP 连不上时启用；比让整条浏览器腿不可用更划算。
 func localAllocator(ctx context.Context) (context.Context, context.CancelFunc, error) {
 	opts := append(chromedp.DefaultExecAllocatorOptions[:],
 		chromedp.NoFirstRun,
 		chromedp.NoDefaultBrowserCheck,
+		chromedp.NoSandbox,
 		chromedp.Flag("headless", true),
 	)
 	allocCtx, cancel := chromedp.NewExecAllocator(ctx, opts...)
