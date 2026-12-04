@@ -22,7 +22,7 @@ func TestRunOnceSQLite(t *testing.T) {
 	}
 	if err := d.Exec(
 		"CREATE TABLE webs (id INTEGER PRIMARY KEY, status TEXT, name TEXT, link TEXT, " +
-			"tag TEXT, failedReason TEXT, lastManualCheck DATETIME)").Error; err != nil {
+			"tag TEXT, failedReason TEXT, lastManualCheck DATETIME, refail INT NOT NULL DEFAULT 0)").Error; err != nil {
 		t.Fatalf("create table: %v", err)
 	}
 	// 只种一行、指向 example.com：--limit 1 就只抓这一站，外网依赖最小且稳定。
