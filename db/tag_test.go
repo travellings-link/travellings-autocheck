@@ -15,7 +15,7 @@ func newWebs(t *testing.T) *gorm.DB {
 		t.Fatalf("open: %v", err)
 	}
 	if err := d.Exec("CREATE TABLE webs (id INTEGER PRIMARY KEY, status TEXT, name TEXT, link TEXT, " +
-		"tag TEXT, failedReason TEXT, lastManualCheck DATETIME)").Error; err != nil {
+		"tag TEXT, failedReason TEXT, lastManualCheck DATETIME, refail INT NOT NULL DEFAULT 0)").Error; err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	t.Cleanup(func() {
@@ -147,5 +147,68 @@ func TestWriteVerdictsKeepsWaitInvariant(t *testing.T) {
 	d.Raw("SELECT status FROM webs WHERE id=1").Row().Scan(&st)
 	if st != "WAIT" {
 		t.Errorf("WAIT 站判 LOST 应保持 WAIT，得到 %q", st)
+	}
+}
+
+func refailOf(t *testing.T, d *gorm.DB, id int) int {
+	t.Helper()
+	var n int
+	if err := d.Raw("SELECT refail FROM webs WHERE id=?", id).Row().Scan(&n); err != nil {
+		t.Fatalf("读 refail: %v", err)
+	}
+	return n
+}
+
+// refail 口径：RUN 归零；非 RUN 一律 +1（与理由是否变化无关）；
+// 原本 WAIT 或判 IGNORE 时保持原值。
+func TestWriteVerdictsMaintainsRefail(t *testing.T) {
+	d := newWebs(t)
+	seed(t, d, 1, "LOST", "blog")  // 失败计数从 0 开始
+	seed(t, d, 2, "WAIT", "blog")  // 人工挂起，不该被记失败
+	seed(t, d, 3, "ERROR", "blog") // 已有计数
+
+	if err := d.Exec("UPDATE webs SET refail=? WHERE id=1", 0).Error; err != nil {
+		t.Fatalf("seed refail: %v", err)
+	}
+	if err := d.Exec("UPDATE webs SET refail=? WHERE id=2", 0).Error; err != nil {
+		t.Fatalf("seed refail: %v", err)
+	}
+	if err := d.Exec("UPDATE webs SET refail=? WHERE id=3", 4).Error; err != nil {
+		t.Fatalf("seed refail: %v", err)
+	}
+
+	write := func(u ...VerdictUpdate) {
+		t.Helper()
+		if err := WriteVerdicts(d, u); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+
+	// 非 RUN 且非 WAIT → +1，理由变化与否不影响
+	write(VerdictUpdate{SiteID: 1, Status: "LOST", Reason: "no entry"})
+	if got := refailOf(t, d, 1); got != 1 {
+		t.Errorf("首次失败 refail 应为 1，得到 %d", got)
+	}
+	write(VerdictUpdate{SiteID: 1, Status: "TIMEOUT", Reason: "另一条理由"})
+	if got := refailOf(t, d, 1); got != 2 {
+		t.Errorf("理由变化仍应 +1，得到 %d", got)
+	}
+
+	// 原本 WAIT → 忽略
+	write(VerdictUpdate{SiteID: 2, Status: "LOST", Reason: "no entry"})
+	if got := refailOf(t, d, 2); got != 0 {
+		t.Errorf("原本 WAIT 应保持 refail=0，得到 %d", got)
+	}
+
+	// IGNORE → 忽略
+	write(VerdictUpdate{SiteID: 3, Status: "IGNORE"})
+	if got := refailOf(t, d, 3); got != 4 {
+		t.Errorf("IGNORE 应保持 refail=4，得到 %d", got)
+	}
+
+	// RUN → 归零
+	write(VerdictUpdate{SiteID: 1, Status: "RUN"})
+	if got := refailOf(t, d, 1); got != 0 {
+		t.Errorf("RUN 应归零，得到 %d", got)
 	}
 }

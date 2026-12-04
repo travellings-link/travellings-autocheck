@@ -17,7 +17,7 @@ func TestRoundWritesBackEnd(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 	if err := d.Exec("CREATE TABLE webs (id INTEGER PRIMARY KEY, status TEXT, name TEXT, link TEXT, " +
-		"tag TEXT, failedReason TEXT, lastManualCheck DATETIME)").Error; err != nil {
+		"tag TEXT, failedReason TEXT, lastManualCheck DATETIME, refail INT NOT NULL DEFAULT 0)").Error; err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	// 两站：id=1 将被判 RUN，id=2 人工 WAIT。
