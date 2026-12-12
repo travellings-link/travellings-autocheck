@@ -92,7 +92,25 @@ type VerdictUpdate struct {
 	DefaultGoEntry bool
 }
 
-// WriteVerdicts 批量写回 webs。动 status/failedReason/lastManualCheck，
+// refailNext 计算 webs.refail（连续自动巡查失败次数）的新值。
+// 口径：判 RUN 归零；判 IGNORE、或站点原本就是 WAIT（人工挂起，不该被机器记成失败）
+// 保持原值；其余状态一律 +1——与失败理由是否和上轮相同无关。
+// changed=false 表示这一次不该动这一列。
+//
+// 判定必须用**旧状态**，所以调用方先读旧值再调这里：GORM 用 map 拼 UPDATE，
+// 列顺序随机，SQL 里再引用 status 有可能读到同一语句刚赋进去的新值。
+func refailNext(oldStatus, newStatus string) (any, bool) {
+	switch {
+	case newStatus == statusRun:
+		return 0, true
+	case newStatus == statusIgnore, oldStatus == statusWait:
+		return nil, false
+	default:
+		return gorm.Expr("refail + 1"), true
+	}
+}
+
+// WriteVerdicts 批量写回 webs。动 status/failedReason/lastManualCheck/refail，
 // 命中默认跳转页 go.html 时补上 go 标签。
 //
 // tag 的特殊性：name/link/tag 属成员元数据，原则上只读；唯独 go 是「这个站挂了
@@ -107,6 +125,21 @@ func WriteVerdicts(db *gorm.DB, updates []VerdictUpdate) error {
 		return nil
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
+		// 旧值批量预读：refail 要按「原本的状态」判定，tag 的 go 追加也要看旧值。
+		// 一轮上千个站点，逐条 SELECT 会把写库变成上千次往返。
+		ids := make([]int, 0, len(updates))
+		for _, u := range updates {
+			ids = append(ids, u.SiteID)
+		}
+		var olds []Web
+		if err := tx.Select("id", "tag", "status").Where("id IN ?", ids).Find(&olds).Error; err != nil {
+			return err
+		}
+		oldByID := make(map[int]Web, len(olds))
+		for _, w := range olds {
+			oldByID[w.ID] = w
+		}
+
 		for _, u := range updates {
 			cols := map[string]interface{}{
 				"status": gorm.Expr(
@@ -116,16 +149,18 @@ func WriteVerdicts(db *gorm.DB, updates []VerdictUpdate) error {
 				"lastManualCheck": nil,
 			}
 
-			// 命中入口 = 挂着开往外链，就该带上 go。先读旧值再决定，避免
-			// FIND_IN_SET（MySQL 专有）——本包测试跑 SQLite，必须两边都能用。
-			if u.DefaultGoEntry {
-				var w Web
-				if err := tx.Select("tag").Where("id = ?", u.SiteID).First(&w).Error; err == nil {
-					if next, changed := AppendTag(w.Tag, TagGo); changed {
+			// 查不到站点不算错误：可能刚被上游删除，写回本就会影响 0 行。
+			if old, ok := oldByID[u.SiteID]; ok {
+				if next, changed := refailNext(old.Status, u.Status); changed {
+					cols["refail"] = next
+				}
+				// 命中入口 = 挂着开往外链，就该带上 go。避免 FIND_IN_SET
+				// （MySQL 专有）——本包测试跑 SQLite，必须两边都能用。
+				if u.DefaultGoEntry {
+					if next, changed := AppendTag(old.Tag, TagGo); changed {
 						cols["tag"] = next
 					}
 				}
-				// 查不到站点不算错误：可能刚被上游删除，写回本就会影响 0 行。
 			}
 
 			if res := tx.Model(&Web{}).Where("id = ?", u.SiteID).Updates(cols); res.Error != nil {
@@ -138,8 +173,10 @@ func WriteVerdicts(db *gorm.DB, updates []VerdictUpdate) error {
 
 // statusRun / TagGo 用常量而非字面量：判定语汇散落时最容易两处不一致。
 const (
-	statusRun = "RUN"
-	TagGo     = "go"
+	statusRun    = "RUN"
+	statusIgnore = "IGNORE"
+	statusWait   = "WAIT"
+	TagGo        = "go"
 )
 
 // AppendTag 在逗号分隔的标签串末尾追加一个标签；已存在则原样返回。
