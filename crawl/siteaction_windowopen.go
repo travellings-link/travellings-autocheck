@@ -28,7 +28,7 @@ const genericWindowOpenAction = `(async () => {
         for (const m of val.matchAll(/https?:\/\/[^\s"'<>]+/g)) attrUrls.push(m[0]);
       }
     }
-    if (attrUrls.length > 0) return [...new Set(attrUrls)];
+    if (attrUrls.some((u) => /travellings/i.test(u))) return [...new Set(attrUrls)];
     const visible = (el) => {
       const r = el.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) return false;
@@ -38,6 +38,7 @@ const genericWindowOpenAction = `(async () => {
     const clickable = (el) => {
       if (el.tagName === 'BUTTON') return true;
       if (typeof el.onclick === 'function') return true;
+      if (el.getAttribute('title') || el.getAttribute('aria-label')) return true;
       const role = (el.getAttribute('role') || '').toLowerCase();
       if (['button', 'option', 'menuitem', 'link'].includes(role)) return true;
       return getComputedStyle(el).cursor === 'pointer';
@@ -67,7 +68,7 @@ const genericWindowOpenAction = `(async () => {
   } finally {
     window.open = origOpen;
   }
-  return opened;
+  return [...new Set([...attrUrls, ...opened])];
 })()`
 
 // runGenericWindowOpenAction 在所有站点上作为通用兜底执行（常规 a[href] 与站点
