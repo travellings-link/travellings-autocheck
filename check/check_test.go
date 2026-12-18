@@ -46,6 +46,9 @@ func TestRedirectParam(t *testing.T) {
 		{"https://blog.example.com/go.php?url=https%3A%2F%2Fwww.travellings.cn%2Fgo.html", true},
 		{"https://blog.example.com/redirect?target=https://travellings.cn/plain.html", true},
 		{"https://blog.example.com/jump.php?to=%2F%2Fwww.travellings.cn%2Fgo.html", true}, // 协议相对
+		{"https://www.zihan.show/external_link_security_jump.html?jump_url=https://www.travellings.cn/go.html", true},
+		{"https://www.zihan.show/external_link_security_jump.html?jump_url=https%3A%2F%2Fwww.travellings.cn%2Fgo.html", true},
+		{"https://www.zihan.show/external_link_security_jump.html?jump_url=https://www.travellings.cn/", false}, // 根路径仍不算入口
 		{"https://blog.example.com/go?next=https://example.com", false},
 	}
 	for _, c := range cases {
