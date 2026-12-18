@@ -17,6 +17,7 @@ import (
 	"travellings-bot-go/db"
 	"travellings-bot-go/internal/feishu"
 	"travellings-bot-go/internal/maintainer"
+	"travellings-bot-go/internal/notice"
 	"travellings-bot-go/internal/report"
 	"travellings-bot-go/internal/ui"
 	"travellings-bot-go/pipeline"
@@ -229,6 +230,7 @@ func setupLog(verbose bool) *zerolog.Logger {
 	crawl.SetLogger(l)      // crawl 包（CDP 回退等告警）也走同一出口
 	feishu.SetLogger(l)     // 跳过通知的 Debug 也走同一出口
 	maintainer.SetLogger(l) // 不可信结果的 Issue 推送（跳过/失败）也走同一出口
+	notice.SetLogger(l)     // 站长提醒（邮件/Issue）的跳过与发送日志也走同一出口
 	report.SetLogger(l)     // 轮末闸门/写回的日志（RUN 占比、已写回）也走同一出口
 	worker.SetLogger(l)     // worker 模式：逐条回传的 Debug 走同一出口（-v 可见每条 RPC）
 
@@ -318,6 +320,7 @@ type runConfig struct {
 	Format                       string
 	MinPct                       float64
 	FromAPI                      bool
+	Node                         string
 }
 
 // runOnce 执行一次完整巡查。
@@ -413,6 +416,7 @@ func runOnce(ctx context.Context, cfg runConfig) error {
 		Limit: cfg.Limit, Stage: cfg.Stage,
 		RenderRetries: cfg.RenderRetries,
 		Stats:         stats,
+		Node:          resolveNodeName(cfg.Node),
 	}
 	log.Debug().
 		Int("http_workers", opts.HTTPWorkers).Int("browser_workers", opts.BrowserWorkers).

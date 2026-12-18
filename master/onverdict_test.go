@@ -63,7 +63,7 @@ func TestOnVerdictFiresForReclaimTermination(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("回收终结必须回调一次，得到 %d 次", len(got))
 	}
-	if got[0].GetSiteId() != 7 || got[0].GetInfraErr() == "" {
-		t.Fatalf("回调内容应是站 7 的 InfraErr，得到 %v", got[0])
+	if got[0].GetSiteId() != 7 || got[0].GetStatus() != "ERROR" || got[0].GetInfraErr() != "" {
+		t.Fatalf("回调内容应是站 7 清理后待落库的 ERROR 终判，得到 %v", got[0])
 	}
 }

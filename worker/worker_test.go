@@ -136,7 +136,7 @@ func TestRunDrainsAndExits(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	n, err := worker.RunOnceVia(ctx, conn, worker.Options{HTTPWorkers: 1, Token: "good-token", TimeoutMS: 5000})
+	n, err := worker.RunOnceVia(ctx, conn, worker.Options{HTTPWorkers: 1, Token: "good-token", TimeoutMS: 5000, Node: "温州电信家宽"})
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -151,6 +151,9 @@ func TestRunDrainsAndExits(t *testing.T) {
 	for _, v := range fs {
 		if v.GetStatus() != "RUN" {
 			t.Fatalf("含入口页应判 RUN, got %q (%s)", v.GetStatus(), v.GetEvidence())
+		}
+		if v.GetNode() != "温州电信家宽" {
+			t.Fatalf("worker 回传必须带节点名，得到 %q", v.GetNode())
 		}
 	}
 }

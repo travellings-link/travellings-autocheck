@@ -204,6 +204,7 @@ type PullRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Lane          Lane                   `protobuf:"varint,1,opt,name=lane,proto3,enum=ms.v1.Lane" json:"lane,omitempty"`
 	Want          int32                  `protobuf:"varint,2,opt,name=want,proto3" json:"want,omitempty"`
+	Node          string                 `protobuf:"bytes,3,opt,name=node,proto3" json:"node,omitempty"` // 巡查节点名（worker 自报；master 据此记录每站已试节点并避免同机重派）
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -250,6 +251,13 @@ func (x *PullRequest) GetWant() int32 {
 		return x.Want
 	}
 	return 0
+}
+
+func (x *PullRequest) GetNode() string {
+	if x != nil {
+		return x.Node
+	}
+	return ""
 }
 
 type PullResponse struct {
@@ -317,6 +325,7 @@ type Verdict struct {
 	NavTimeout    string                 `protobuf:"bytes,8,opt,name=nav_timeout,json=navTimeout,proto3" json:"nav_timeout,omitempty"` // 非空=站点超时，不写库
 	Escalate      bool                   `protobuf:"varint,9,opt,name=escalate,proto3" json:"escalate,omitempty"`                      // HTTP 初审是否需渲染：路由权在 master（§4.3）
 	Nonce         uint64                 `protobuf:"varint,10,opt,name=nonce,proto3" json:"nonce,omitempty"`                           // 必须等于所领 Task.nonce；不匹配的迟到/重复回传 master 丢弃。
+	Node          string                 `protobuf:"bytes,11,opt,name=node,proto3" json:"node,omitempty"`                              // 产出该终判的巡查节点名（worker 自报，站长邮件展示来源节点）。
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -419,6 +428,13 @@ func (x *Verdict) GetNonce() uint64 {
 		return x.Nonce
 	}
 	return 0
+}
+
+func (x *Verdict) GetNode() string {
+	if x != nil {
+		return x.Node
+	}
+	return ""
 }
 
 type ReportRequest struct {
@@ -527,13 +543,14 @@ const file_check_proto_rawDesc = "" +
 	"\x03url\x18\x02 \x01(\tR\x03url\x12\x18\n" +
 	"\aattempt\x18\x03 \x01(\x05R\aattempt\x12\x12\n" +
 	"\x04name\x18\x04 \x01(\tR\x04name\x12\x14\n" +
-	"\x05nonce\x18\x05 \x01(\x04R\x05nonce\"B\n" +
+	"\x05nonce\x18\x05 \x01(\x04R\x05nonce\"V\n" +
 	"\vPullRequest\x12\x1f\n" +
 	"\x04lane\x18\x01 \x01(\x0e2\v.ms.v1.LaneR\x04lane\x12\x12\n" +
-	"\x04want\x18\x02 \x01(\x05R\x04want\"X\n" +
+	"\x04want\x18\x02 \x01(\x05R\x04want\x12\x12\n" +
+	"\x04node\x18\x03 \x01(\tR\x04node\"X\n" +
 	"\fPullResponse\x12%\n" +
 	"\x06action\x18\x01 \x01(\x0e2\r.ms.v1.ActionR\x06action\x12!\n" +
-	"\x05tasks\x18\x02 \x03(\v2\v.ms.v1.TaskR\x05tasks\"\x82\x02\n" +
+	"\x05tasks\x18\x02 \x03(\v2\v.ms.v1.TaskR\x05tasks\"\x96\x02\n" +
 	"\aVerdict\x12\x17\n" +
 	"\asite_id\x18\x01 \x01(\x05R\x06siteId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x10\n" +
@@ -546,7 +563,8 @@ const file_check_proto_rawDesc = "" +
 	"navTimeout\x12\x1a\n" +
 	"\bescalate\x18\t \x01(\bR\bescalate\x12\x14\n" +
 	"\x05nonce\x18\n" +
-	" \x01(\x04R\x05nonce\"Z\n" +
+	" \x01(\x04R\x05nonce\x12\x12\n" +
+	"\x04node\x18\v \x01(\tR\x04node\"Z\n" +
 	"\rReportRequest\x12\x1f\n" +
 	"\x04lane\x18\x01 \x01(\x0e2\v.ms.v1.LaneR\x04lane\x12(\n" +
 	"\averdict\x18\x02 \x01(\v2\x0e.ms.v1.VerdictR\averdict\"7\n" +

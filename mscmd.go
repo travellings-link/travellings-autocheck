@@ -42,6 +42,7 @@ type workerConfig struct {
 	HTTPWorkers, BrowserWorkers, RefillPct int
 	TimeoutMS, JSSettleMS, CDPConns        int
 	CDPURL                                 string
+	Node                                   string
 }
 
 // loadMasterTasks 取本轮清单：--from-api 走 api.travellings.cn（完全不碰 DB，
@@ -151,7 +152,8 @@ func masterCmd() *cobra.Command {
 				brLease = browserLease(c.JSSettleMS, c.RenderRetries)
 			}
 			round.SetLease(httpLease, brLease, nil)
-			round.SetHTTPRetries(c.HTTPRetries) // 0 → HTTP 腿零重试，与 bot run 语义逐条等价（基准）
+			round.SetHTTPRetries(c.HTTPRetries)     // HTTP 腿最大重试次数（不含首次）
+			round.SetRenderRetries(c.RenderRetries) // Browser 腿最大重试次数（不含首次）
 
 			// 三行进度（爬取/渲染/所有任务）复用 run 的同一组件；仅 TTY 且非 -v 生效。
 			// 不可信结果推到主要维护者：Push 只把终判攒进内存切片（无 IO，因为
@@ -196,6 +198,10 @@ func masterCmd() *cobra.Command {
 			}
 			if interval > 30*time.Second {
 				interval = 30 * time.Second
+			}
+			// 节点离线判定按 nodeIdleGrace 收敛，回收扫描别比它慢太多。
+			if interval > 5*time.Second {
+				interval = 5 * time.Second
 			}
 			go func() {
 				tk := time.NewTicker(interval)
@@ -313,6 +319,7 @@ func workerCmd() *cobra.Command {
 					HTTPWorkers: c.HTTPWorkers, BrowserWorkers: c.BrowserWorkers,
 					TimeoutMS: c.TimeoutMS, JSSettleMS: c.JSSettleMS, CDPURL: c.CDPURL,
 					RefillPct: c.RefillPct,
+					Node:      resolveNodeName(c.Node),
 				})
 				if ctx.Err() != nil {
 					return ctx.Err()

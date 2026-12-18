@@ -69,23 +69,22 @@ func TestReclaimReturnsTaskToQueue(t *testing.T) {
 	}
 }
 
-// 回收预算耗尽：按不写库终结（InfraErr），保证收口不被反复炸的 worker 卡死。
+// 无重试次数（http-retries=0）：唯一节点领走后失联，达到最大派发次数即终结；
+// 清理 InfraErr 后写入数据库（继承最后一次异常）。
 func TestReclaimBudgetTerminates(t *testing.T) {
 	now, cur := fixedClock()
 	r := NewRound("t", []*mspb.Task{{Id: 1, Url: "u1"}}, 1)
 	r.SetLease(10*time.Second, 10*time.Second, now)
-	// HTTP 腿预算 retryTransient=1 → 第 2 次回收（recycles=2>1）终结。
-	for i := 0; i < 2; i++ {
-		pull1(t, r, mspb.Lane_LANE_HTTP)
-		*cur = cur.Add(11 * time.Second)
-		r.Reclaim(*cur)
-	}
+	r.SetHTTPRetries(0)
+	pull1(t, r, mspb.Lane_LANE_HTTP)
+	*cur = cur.Add(11 * time.Second)
+	r.Reclaim(*cur)
 	if !r.Completed() {
 		t.Fatal("预算耗尽应终结收口")
 	}
 	fs := r.Verdicts()
-	if len(fs) != 1 || fs[0].GetInfraErr() == "" {
-		t.Fatalf("应产生带 InfraErr 的不写库终结, got %d 条", len(fs))
+	if len(fs) != 1 || fs[0].GetInfraErr() != "" || fs[0].GetStatus() != "ERROR" {
+		t.Fatalf("达到最大次数应清理 InfraErr 后落 ERROR 终判, got %d 条: %v", len(fs), fs)
 	}
 	// 收口后 Pull 立即发哨兵（不挂起——closedCh 已关）。
 	st := time.Now()

@@ -1,0 +1,203 @@
+package notice
+
+import (
+	"context"
+	"strings"
+	"testing"
+)
+
+func baseNotice() Notice {
+	return Notice{
+		SiteID: 42, Name: "张三博客", Link: "https://example.com", Email: "owner@example.com",
+		Refail: 3, Status: "LOST", Reason: "no entry after render", Node: "香港初七云",
+	}
+}
+
+// 连续失败次数必须是数据库里的动态值：3/6/9 都要正确出现在标题和正文中。
+func TestBuildUsesDynamicRefailAndNode(t *testing.T) {
+	for _, n := range []int{3, 6, 9, 12} {
+		notice := baseNotice()
+		notice.Refail = n
+		msg := BuildEmail(notice)
+		want := "已连续 " + itoa(n) + " 次"
+		if !strings.Contains(msg.Subject, want) {
+			t.Errorf("subject 缺动态次数 %q: %s", want, msg.Subject)
+		}
+		if !strings.Contains(msg.Text, want) {
+			t.Errorf("text 缺动态次数 %q", want)
+		}
+		if !strings.Contains(msg.HTML, "<strong>"+itoa(n)+"</strong>") {
+			t.Errorf("html 缺动态次数 %d", n)
+		}
+		if !strings.Contains(msg.Text, "香港初七云") || !strings.Contains(msg.HTML, "香港初七云") {
+			t.Error("邮件应写明触发巡查节点")
+		}
+		if !strings.Contains(msg.Text, ContactAddress) || !strings.Contains(msg.HTML, ContactAddress) {
+			t.Error("邮件应包含维护组联系地址")
+		}
+		if strings.Contains(msg.Text, "3 次") && n != 3 {
+			// 规则句里本来就有「连续 3 次」「连续 20 次」，不能误判；这里只确认事实句用的是动态 N。
+			if !strings.Contains(msg.Text, "已连续 "+itoa(n)+" 次") {
+				t.Errorf("n=%d 的事实句错误", n)
+			}
+		}
+	}
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var b []byte
+	for n > 0 {
+		b = append([]byte{byte('0' + n%10)}, b...)
+		n /= 10
+	}
+	return string(b)
+}
+
+// 检查建议要按真实失败类型匹配，而不是所有邮件都贴同一段话。
+func TestBuildAdviceMatchesFailureType(t *testing.T) {
+	cases := []struct {
+		name, status, reason string
+		want                 []string
+		avoid                string
+	}{
+		{"lost", "LOST", "no entry after render", []string{"JavaScript", "主题"}, "检查源站应用日志"},
+		{"timeout", "TIMEOUT", "context deadline exceeded", []string{"LCP", "CDN"}, "DNS 的 A/AAAA/CNAME"},
+		{"dns", "ERROR", "dial tcp: lookup example.com: no such host", []string{"DNS", "域名"}, "HTTPS 证书是否过期"},
+		{"tls", "ERROR", "tls: failed to verify certificate: x509: certificate has expired", []string{"证书", "TLS"}, "DNS 的 A/AAAA/CNAME"},
+		{"conn", "ERROR", "dial tcp 1.2.3.4:443: connect: connection refused", []string{"源站服务", "防火墙"}, "DNS 的 A/AAAA/CNAME"},
+		{"404", "404", "HTTP 404", []string{"首页地址", "迁移"}, "HTTPS 证书是否过期"},
+		{"403", "403", "HTTP 403", []string{"WAF", "防盗链"}, "首页地址是否变更"},
+		{"503", "503", "HTTP 503", []string{"源站应用日志", "CDN"}, "DNS 的 A/AAAA/CNAME"},
+	}
+	for _, c := range cases {
+		n := baseNotice()
+		n.Status, n.Reason = c.status, c.reason
+		msg := BuildEmail(n)
+		for _, w := range c.want {
+			if !strings.Contains(msg.Text, w) {
+				t.Errorf("%s: text 缺建议关键词 %q", c.name, w)
+			}
+			if !strings.Contains(msg.HTML, w) {
+				t.Errorf("%s: html 缺建议关键词 %q", c.name, w)
+			}
+		}
+		if c.avoid != "" && strings.Contains(msg.Text, c.avoid) {
+			t.Errorf("%s: 不应出现无关建议 %q", c.name, c.avoid)
+		}
+	}
+}
+
+func TestBuildEscapesHTMLAndRejectsUnsafeLink(t *testing.T) {
+	n := baseNotice()
+	n.Name = "<script>alert(1)</script>"
+	n.Link = "javascript:alert(1)"
+	n.Reason = "<img src=x onerror=alert(1)>"
+	msg := BuildEmail(n)
+	if strings.Contains(msg.HTML, "<script>alert(1)</script>") {
+		t.Error("站点名未做 HTML 转义")
+	}
+	if strings.Contains(msg.HTML, "<img src=x") {
+		t.Error("失败原因未做 HTML 转义")
+	}
+	if strings.Contains(msg.HTML, "href=\"javascript:") {
+		t.Error("非 http/https 链接不应生成 href")
+	}
+	if !strings.Contains(msg.HTML, "&lt;script&gt;alert(1)&lt;/script&gt;") {
+		t.Error("转义后的站点名缺失")
+	}
+	n.Name = "张三\r\nBcc: evil@example.com"
+	msg = BuildEmail(n)
+	if strings.ContainsAny(msg.Subject, "\r\n") {
+		t.Error("主题不应包含换行")
+	}
+}
+
+func TestNotifySkipsWithoutSMTPHost(t *testing.T) {
+	t.Setenv("SMTP_HOST", "")
+	sent, err := SendEmail(context.Background(), baseNotice())
+	if err != nil || sent {
+		t.Fatalf("未配置 SMTP_HOST 应静默跳过: sent=%v err=%v", sent, err)
+	}
+}
+
+func TestNotifyRejectsHeaderInjection(t *testing.T) {
+	t.Setenv("SMTP_HOST", "smtp.example.com")
+	called := false
+	old := sendMail
+	sendMail = func(context.Context, smtpConfig, string, string, []byte) error {
+		called = true
+		return nil
+	}
+	defer func() { sendMail = old }()
+	n := baseNotice()
+	n.Email = "owner@example.com\r\nBcc: evil@example.com"
+	sent, err := SendEmail(context.Background(), n)
+	if err == nil || sent || called {
+		t.Fatalf("非法收件人必须拒绝且不能发送: sent=%v err=%v called=%v", sent, err, called)
+	}
+}
+
+func TestNotifySendsToOwnerWithExpectedHeaders(t *testing.T) {
+	t.Setenv("SMTP_HOST", "smtp.example.com")
+	t.Setenv("SMTP_PORT", "587")
+	t.Setenv("SMTP_FROM", "")
+	var gotFrom, gotTo string
+	var gotRaw []byte
+	old := sendMail
+	sendMail = func(_ context.Context, _ smtpConfig, from, to string, msg []byte) error {
+		gotFrom, gotTo, gotRaw = from, to, msg
+		return nil
+	}
+	defer func() { sendMail = old }()
+	sent, err := SendEmail(context.Background(), baseNotice())
+	if err != nil || !sent {
+		t.Fatalf("Notify: sent=%v err=%v", sent, err)
+	}
+	if gotFrom != DefaultFrom {
+		t.Errorf("发件人应为 %s，得到 %s", DefaultFrom, gotFrom)
+	}
+	if gotTo != "owner@example.com" {
+		t.Errorf("收件人应为站长邮箱，得到 %s", gotTo)
+	}
+	raw := string(gotRaw)
+	for _, want := range []string{
+		"To: <owner@example.com>",
+		"Reply-To: <" + ContactAddress + ">",
+		" <" + DefaultFrom + ">",
+		"MIME-Version: 1.0",
+		"multipart/alternative",
+	} {
+		if !strings.Contains(raw, want) {
+			t.Errorf("邮件原文缺 %q", want)
+		}
+	}
+}
+
+// Issue 评论与邮件同源：动态次数、节点、排查建议、原始记录都在，联系指引改为在本 Issue 回复。
+func TestIssueCommentDynamicAndActionable(t *testing.T) {
+	n := baseNotice()
+	n.Refail = 9
+	n.Node = "南京电信家宽"
+	n.Reason = "no entry after render\nsecond <line>"
+	body := IssueComment(n)
+	for _, want := range []string{
+		"开往自动巡查提醒",
+		"已连续 **9** 次",
+		"南京电信家宽",
+		"JavaScript",
+		"在本 Issue 下回复",
+		ContactAddress,
+		"原始巡查记录：\n\n    no entry after render\n    second <line>",
+		"本次通知同时作为警告与限期整改通知",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("Issue 评论缺 %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "本邮件") || strings.Contains(body, "请勿直接回复") {
+		t.Errorf("Issue 评论不应出现邮件措辞:\n%s", body)
+	}
+}

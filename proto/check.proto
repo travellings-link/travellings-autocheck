@@ -34,6 +34,7 @@ message Task {
 message PullRequest {
   Lane lane = 1;
   int32 want = 2;
+  string node = 3; // 巡查节点名（worker 自报；master 据此记录每站已试节点并避免同机重派）
 }
 
 message PullResponse {
@@ -53,6 +54,7 @@ message Verdict {
   string nav_timeout = 8;  // 非空=站点超时，不写库
   bool escalate = 9;       // HTTP 初审是否需渲染：路由权在 master（§4.3）
   uint64 nonce = 10;       // 必须等于所领 Task.nonce；不匹配的迟到/重复回传 master 丢弃。
+  string node = 11;        // 产出该终判的巡查节点名（worker 自报，站长邮件展示来源节点）。
 }
 
 message ReportRequest {

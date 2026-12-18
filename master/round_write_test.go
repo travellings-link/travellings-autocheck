@@ -17,7 +17,7 @@ func TestRoundWritesBackEnd(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 	if err := d.Exec("CREATE TABLE webs (id INTEGER PRIMARY KEY, status TEXT, name TEXT, link TEXT, " +
-		"tag TEXT, failedReason TEXT, lastManualCheck DATETIME, refail INT NOT NULL DEFAULT 0)").Error; err != nil {
+		"email TEXT, issue INTEGER, tag TEXT, failedReason TEXT, lastManualCheck DATETIME, refail INT NOT NULL DEFAULT 0)").Error; err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	// 两站：id=1 将被判 RUN，id=2 人工 WAIT。
@@ -37,6 +37,7 @@ func TestRoundWritesBackEnd(t *testing.T) {
 	})
 
 	r := NewRound("t", []*mspb.Task{{Id: 1, Url: "u1", Name: "一号"}, {Id: 2, Url: "u2", Name: "二号"}}, 0)
+	r.SetHTTPRetries(0) // 单节点且无重试次数：LOST 一次即终判，专注写库链路
 	// 逐条领→逐条回传（helper 自动携带 per-dispatch nonce）。
 	t1 := pull1(t, r, mspb.Lane_LANE_HTTP) // 1 号含入口判 RUN
 	if _, err := rep(t, r, t1, mspb.Lane_LANE_HTTP,
@@ -46,7 +47,7 @@ func TestRoundWritesBackEnd(t *testing.T) {
 	}
 	t2 := pull1(t, r, mspb.Lane_LANE_HTTP) // 2 号无入口判 LOST（带 evidence→写进 failedReason）
 	rr, _ := rep(t, r, t2, mspb.Lane_LANE_HTTP,
-		&mspb.Verdict{Url: "u2", Status: "LOST", Stage: "raw", Evidence: "no entry"})
+		&mspb.Verdict{Url: "u2", Status: "LOST", Stage: "raw", Evidence: "no entry", Node: "香港初七云"})
 	if rr.GetAction() != mspb.Action_ROUND_DONE {
 		t.Fatalf("两站齐了应收口, got %v", rr.GetAction())
 	}
@@ -57,6 +58,9 @@ func TestRoundWritesBackEnd(t *testing.T) {
 	}
 	if vs[0].Name != "一号" {
 		t.Fatalf("name 未从 proto 搬运到 pipeline.Verdict: %q", vs[0].Name)
+	}
+	if vs[1].Node != "香港初七云" {
+		t.Fatalf("node 未从 proto 搬运到 pipeline.Verdict: %q", vs[1].Node)
 	}
 
 	// 全量轮（limit=0）走占比闸门：2 站 1 RUN = 50% ≥ 50 → 写库。

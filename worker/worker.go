@@ -52,6 +52,7 @@ type Options struct {
 	JSSettleMS     int    // 渲染等 SPA 挂载上限（crawl.Rendered）
 	CDPURL         string // 浏览器调试端点；空/连不上 → crawl 回退本地无头 Chrome
 	RefillPct      int    // 在手剩余 < 批次×该百分比时 producer 补拉（D9）；<=0 按 25
+	Node           string // 巡查节点名（--node / AUTOCHECK_NODE / 主机名），随回传结果上报
 	// Dialer 仅测试注入（bufconn 进程内），留空走默认 TCP。
 	Dialer func(ctx context.Context, addr string) (net.Conn, error)
 }
@@ -215,7 +216,7 @@ func run(ctx context.Context, cli mspb.CheckClient, o Options) (int, error) {
 					}
 					continue
 				}
-				pr, err := cli.Pull(withToken(ctx, o.Token), &mspb.PullRequest{Lane: ln, Want: int32(want)})
+				pr, err := cli.Pull(withToken(ctx, o.Token), &mspb.PullRequest{Lane: ln, Want: int32(want), Node: o.Node})
 				if err != nil {
 					if ctx.Err() == nil { // 兄弟腿见哨兵/外部 ^C：不算故障
 						fail(fmt.Errorf("pull lane=%v: %w", ln, err))
@@ -289,6 +290,7 @@ func judgeHTTP(ctx context.Context, o Options, t *mspb.Task) *mspb.Verdict {
 		Evidence: res.Evidence,
 		Escalate: res.Escalate, // 交 master 决定是否入 Browser 队列（D14）
 		Nonce:    t.GetNonce(), // per-dispatch token 原样带回（迟到/重复回传的守卫凭据）
+		Node:     o.Node,
 	}
 }
 
@@ -303,7 +305,7 @@ func judgeBrowser(ctx context.Context, o Options, t *mspb.Task) *mspb.Verdict {
 		settle = 8 * time.Second
 	}
 	v := &mspb.Verdict{SiteId: t.GetId(), Name: t.GetName(), Url: t.GetUrl(),
-		Stage: string(check.JS), Nonce: t.GetNonce()} // nonce 原样带回（迟到/重复守卫）
+		Stage: string(check.JS), Nonce: t.GetNonce(), Node: o.Node} // nonce 原样带回（迟到/重复守卫）
 	page, err := crawl.Rendered(ctx, o.CDPURL, t.GetUrl(), settle,
 		func(pp check.Page) bool { _, ok := check.MatchTravellings(pp); return ok })
 	if err != nil {

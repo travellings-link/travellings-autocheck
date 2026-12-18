@@ -32,6 +32,8 @@ type Verdict struct {
 	Status   check.Verdict
 	Stage    check.Stage
 	Evidence string
+	// Node 是产出该判定的巡查节点名（站长通知邮件里用来报告触发节点）。
+	Node string
 	// InfraErr 非空表示失败出在**我们自己的工具链**（CDP 挂掉、浏览器崩溃）。
 	// 既定约定：这类结果不得写库，否则等于用自己的故障判站点死刑。
 	InfraErr string
@@ -76,6 +78,8 @@ type Options struct {
 	//   Judged   —— 已有判定结论（分母 = 站点总数，单调到满）
 	//   Rendered —— 已完成浏览器渲染（分母动态增长，仅统计被升级的那部分）
 	Stats *StageStats
+	// Node 是本机巡查节点名，写入每条 Verdict 供站长邮件报告来源节点。
+	Node string
 }
 
 // StageStats 汇总实时计数，由调用方提供并自行加锁读取。
@@ -199,6 +203,7 @@ func Run(ctx context.Context, sites []Site, opts Options) []Verdict {
 	verdicts := make([]Verdict, 0, len(sites))
 	var mu sync.Mutex
 	add := func(v Verdict) {
+		v.Node = opts.Node
 		mu.Lock()
 		verdicts = append(verdicts, v)
 		mu.Unlock()
