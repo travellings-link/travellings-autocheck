@@ -1,0 +1,30 @@
+package crawl
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestSiteActionForKnownHostOnly(t *testing.T) {
+	act, ok := siteActionFor("https://blog.awaae001.top/")
+	if !ok || !strings.Contains(act.script, "nav-terminal-trigger") || !strings.Contains(act.script, "window.open") {
+		t.Fatalf("awaae 站点适配脚本未命中: ok=%v", ok)
+	}
+	daoAct, ok := siteActionFor("https://blog.dao.js.cn/")
+	if !ok || !strings.Contains(daoAct.script, "cert-badges") || !strings.Contains(daoAct.script, "summary.click") {
+		t.Fatalf("dao.js.cn 站点适配脚本未命中: ok=%v", ok)
+	}
+	if daoAct.timeout.Seconds() < 15 {
+		t.Fatalf("dao.js.cn 异步徽章拉取需要更长超时, got %v", daoAct.timeout)
+	}
+	if _, ok := siteActionFor("https://example.com/"); ok {
+		t.Fatal("未配置的站点不应执行交互适配")
+	}
+}
+
+func TestAppendUniqueLinks(t *testing.T) {
+	got := appendUniqueLinks([]string{"https://www.travellings.cn/go"}, " https://www.travellings.cn/go ", "", "https://example.com/")
+	if len(got) != 2 || got[0] != "https://www.travellings.cn/go" || got[1] != "https://example.com/" {
+		t.Fatalf("去重/trim 结果不对: %v", got)
+	}
+}

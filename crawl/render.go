@@ -348,6 +348,11 @@ func Rendered(ctx context.Context, cdpURL, urlstr string, settle time.Duration, 
 				Msg("渲染：收尾，读取性能指标")
 		}
 		p.HTML = grabOuterHTML(navCtx)
+		// 常规 a[href] 扫描与 HTML 签名都未命中时，才执行极少数站点的显式交互适配
+		// （站点规则在 siteactions*.go，渲染核心只调用 applySiteActions）。
+		if hit == nil || !hit(p) {
+			applySiteActions(navCtx, &p)
+		}
 		if cfg.perf != nil {
 			// load 已到（或预算耗尽）。首帧绘制发生在 load 之后的下一个渲染帧，
 			// 立刻读往往还是 0——这里最多再等 2s 让 paint 条目落地。
