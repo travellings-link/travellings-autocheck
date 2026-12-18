@@ -20,9 +20,11 @@ func TestSiteActionForKnownHostOnly(t *testing.T) {
 	if _, ok := siteActionFor("https://example.com/"); ok {
 		t.Fatal("未配置的站点不应执行交互适配")
 	}
-	clz, ok := siteActionFor("https://consolelz.github.io/")
-	if !ok || !strings.Contains(clz.script, ".tra") || !strings.Contains(clz.script, "window.open") {
-		t.Fatalf("consolelz 站点适配脚本未命中: ok=%v", ok)
+}
+
+func TestGenericWindowOpenAction(t *testing.T) {
+	if !strings.Contains(genericWindowOpenAction, "window.open") || !strings.Contains(genericWindowOpenAction, "开往") || !strings.Contains(genericWindowOpenAction, "travelling") {
+		t.Fatal("通用 window.open 适配脚本缺少关键匹配逻辑")
 	}
 }
 

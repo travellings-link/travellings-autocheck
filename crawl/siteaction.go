@@ -30,13 +30,17 @@ func siteActionFor(pageURL string) (siteAction, bool) {
 // runSiteAction 在页面上下文执行站点显式交互。失败只记日志、返回空：
 // 适配失败不能把整条渲染判定带崩。
 func runSiteAction(ctx context.Context, pageURL string, act siteAction) []string {
-	timeout := act.timeout
+	return runActionScript(ctx, pageURL, act.script, act.timeout)
+}
+
+// runActionScript 在页面上下文执行一个异步脚本，返回捕获到的 URL 列表。
+func runActionScript(ctx context.Context, pageURL, script string, timeout time.Duration) []string {
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
 	actCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	urls, err := chromedp.Run(actCtx, chromedp.Evaluate[[]string](act.script, chromedp.EvalAwaitPromise))
+	urls, err := chromedp.Run(actCtx, chromedp.Evaluate[[]string](script, chromedp.EvalAwaitPromise))
 	if err != nil {
 		log.Debug().Err(err).Str("url", pageURL).Msg("站点交互适配执行失败")
 		return nil
@@ -47,11 +51,12 @@ func runSiteAction(ctx context.Context, pageURL string, act siteAction) []string
 // applySiteActions 是渲染核心唯一需要知道的入口：常规链接扫描未命中时，
 // 按 host 查显式适配并执行；站点差异全部留在 siteactions*.go 里。
 func applySiteActions(ctx context.Context, p *check.Page) {
-	act, ok := siteActionFor(p.FinalURL)
-	if !ok {
-		return
+	var extra []string
+	if act, ok := siteActionFor(p.FinalURL); ok {
+		extra = runSiteAction(ctx, p.FinalURL, act)
+	} else {
+		extra = runGenericWindowOpenAction(ctx, p.FinalURL)
 	}
-	extra := runSiteAction(ctx, p.FinalURL, act)
 	if len(extra) == 0 {
 		return
 	}
