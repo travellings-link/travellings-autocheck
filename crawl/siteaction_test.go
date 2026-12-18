@@ -20,6 +20,10 @@ func TestSiteActionForKnownHostOnly(t *testing.T) {
 	if _, ok := siteActionFor("https://example.com/"); ok {
 		t.Fatal("未配置的站点不应执行交互适配")
 	}
+	clz, ok := siteActionFor("https://consolelz.github.io/")
+	if !ok || !strings.Contains(clz.script, ".tra") || !strings.Contains(clz.script, "window.open") {
+		t.Fatalf("consolelz 站点适配脚本未命中: ok=%v", ok)
+	}
 }
 
 func TestAppendUniqueLinks(t *testing.T) {
