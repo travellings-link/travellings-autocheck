@@ -30,6 +30,12 @@ const genericWindowOpenAction = `(async () => {
       if (['button', 'option', 'menuitem', 'link'].includes(role)) return true;
       return getComputedStyle(el).cursor === 'pointer';
     };
+    const realAnchor = (el) => {
+      const a = el.closest('a[href]');
+      if (!a) return false;
+      const href = (a.getAttribute('href') || '').trim();
+      return href !== '' && href !== '#' && !href.toLowerCase().startsWith('javascript:');
+    };
     const matched = (el) => {
       const text = (el.innerText || el.textContent || '').trim();
       const attrs = (el.getAttribute('title') || '') + ' ' + (el.getAttribute('aria-label') || '');
@@ -38,7 +44,8 @@ const genericWindowOpenAction = `(async () => {
       if (!hay.includes('开往') && !hay.includes('travelling')) return false;
       return text.length <= 80;
     };
-    const all = [...document.querySelectorAll('body *')].filter((el) => matched(el) && visible(el) && clickable(el));
+    // 真实 <a href> 已由常规扫描覆盖；点它会触发浏览器新标签页/导航，必须排除。
+    const all = [...document.querySelectorAll('body *')].filter((el) => matched(el) && visible(el) && clickable(el) && !realAnchor(el));
     // 只点最内层候选，避免父子元素重复点击。
     const candidates = all.filter((el) => !all.some((other) => other !== el && el.contains(other)));
     for (const el of candidates.slice(0, 3)) {
