@@ -21,11 +21,22 @@ const genericWindowOpenAction = `(async () => {
     // 有些站点点击后先弹确认框，最终 URL 已经写在 onclick 属性里（如 satinau.cn），
     // 不需要真的点开弹窗/二次确认。
     const attrUrls = [];
-    const attrSel = '[onclick],[data-url],[data-href],[href]';
+    const attrSel = '[onclick],[data-url],[data-href],[data-travel-url],[href]';
     for (const el of document.querySelectorAll(attrSel)) {
-      for (const attr of ['onclick', 'data-url', 'data-href', 'href']) {
+      for (const attr of ['onclick', 'data-url', 'data-href', 'data-travel-url', 'href']) {
         const val = el.getAttribute(attr) || '';
         for (const m of val.matchAll(/https?:\/\/[^\s"'<>]+/g)) attrUrls.push(m[0]);
+        // data-url / data-href 里可能是 Base64（如 Hexo 主题的 exturl 写法）。
+        if (attr.startsWith('data-')) {
+          const b64 = val.trim();
+          if (b64 && /^[A-Za-z0-9+/_=-]+$/.test(b64)) {
+            try {
+              const norm = b64.replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '');
+              const decoded = atob(norm + '='.repeat((4 - norm.length % 4) % 4));
+              if (/^https?:\/\//.test(decoded)) attrUrls.push(decoded);
+            } catch (e) {}
+          }
+        }
       }
     }
     if (attrUrls.some((u) => /travellings/i.test(u))) return [...new Set(attrUrls)];

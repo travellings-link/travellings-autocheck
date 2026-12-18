@@ -36,6 +36,9 @@ func TestGenericWindowOpenAction(t *testing.T) {
 	if !strings.Contains(genericWindowOpenAction, "[href]") {
 		t.Fatal("通用适配脚本应提取任意元素的 href 属性（兼容 mdui-button-icon 等自定义元素）")
 	}
+	if !strings.Contains(genericWindowOpenAction, "data-travel-url") || !strings.Contains(genericWindowOpenAction, "atob") {
+		t.Fatal("通用适配脚本应支持 data-travel-url 与 data-url Base64")
+	}
 }
 
 func TestAppendUniqueLinks(t *testing.T) {
