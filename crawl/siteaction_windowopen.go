@@ -21,7 +21,7 @@ const genericWindowOpenAction = `(async () => {
     // 有些站点点击后先弹确认框，最终 URL 已经写在 onclick 属性里（如 satinau.cn），
     // 不需要真的点开弹窗/二次确认。
     const attrUrls = [];
-    const attrSel = '[onclick],[data-url],[data-href],[href^="javascript:"]';
+    const attrSel = '[onclick],[data-url],[data-href],[href]';
     for (const el of document.querySelectorAll(attrSel)) {
       for (const attr of ['onclick', 'data-url', 'data-href', 'href']) {
         const val = el.getAttribute(attr) || '';

@@ -29,6 +29,9 @@ func TestGenericWindowOpenAction(t *testing.T) {
 	if !strings.Contains(genericWindowOpenAction, "onclick") || !strings.Contains(genericWindowOpenAction, "data-url") {
 		t.Fatal("通用适配脚本应提取 onclick/data-url 属性里的跳转 URL")
 	}
+	if !strings.Contains(genericWindowOpenAction, "[href]") {
+		t.Fatal("通用适配脚本应提取任意元素的 href 属性（兼容 mdui-button-icon 等自定义元素）")
+	}
 }
 
 func TestAppendUniqueLinks(t *testing.T) {
