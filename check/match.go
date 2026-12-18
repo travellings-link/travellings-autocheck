@@ -84,13 +84,20 @@ func matchURL(raw string) (string, bool) {
 	if !allowedHosts[host] {
 		return "", false
 	}
+	// 旧版跳转页只有根路径，作用等价于新版 /go；不能放行任意路径。
+	if host == "travellings.now.sh" {
+		if normalizePath(u.Path) == "/" {
+			return raw, true
+		}
+		return "", false
+	}
 	// 归一化后比对：剥掉 .html 后缀，让 /go 与 /go.html 等价。
 	// 尾斜杠也一并去掉，容忍 /go/ 这种写法。
 	if entryPaths[normalizePath(u.Path)] {
 		return raw, true
 	}
-	// travellings.link / travellings.now.sh 是开往的跳转域名，不要求入口路径
-	if host == "travellings.link" || host == "travellings.now.sh" {
+	// travellings.link 原语义不要求路径
+	if host == "travellings.link" {
 		return raw, true
 	}
 	return "", false
@@ -120,6 +127,10 @@ func IsDefaultGoEntry(evidence string) bool {
 	}
 	if !allowedHosts[normalizeHost(u.Hostname())] {
 		return false
+	}
+	// travellings.now.sh 是旧版默认跳转页（仅根路径），与新版 /go 等价。
+	if normalizeHost(u.Hostname()) == "travellings.now.sh" {
+		return normalizePath(u.Path) == "/"
 	}
 	// 只认 /go：normalizePath 已剥掉 .html 与尾斜杠，所以 /go、/go.html、/go/ 等价
 	return normalizePath(u.Path) == "/go"

@@ -21,7 +21,8 @@ func TestMatchURL(t *testing.T) {
 		{"https://travellings.link/anything", true},
 		{"https://travellings.now.sh", true},
 		{"https://travellings.now.sh/", true},
-		{"https://travellings.now.sh/anything", true},
+		{"https://travellings.now.sh/anything", false},
+		{"https://travellings.now.sh/go.html", false}, // 旧版只有根路径
 		{"https://github.com/travellings-link/travellings", true},
 		{"https://github.com/Travellings-Link/Travellings/", true},
 		{"https://github.com/travellings-link/travellings.git", true},
