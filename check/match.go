@@ -298,6 +298,7 @@ func IsSiteNavTimeout(errMsg string) bool {
 		"net::err_name_not_resolved", "net::err_name_resolution_failed",
 		"net::err_connection_refused", "net::err_connection_timed_out",
 		"net::err_connection_reset", "net::err_connection_closed",
+		"net::err_http2_protocol_error", "http2 error",
 		"net::err_address_unreachable", "net::err_internet_disconnected",
 		"net::err_cert_", "net::err_ssl_",
 		"x509", "certificate", "tls",

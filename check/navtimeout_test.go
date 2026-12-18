@@ -12,6 +12,8 @@ func TestIsSiteNavTimeout(t *testing.T) {
 		// 实测：DNS 解析失败曾被误标成工具链故障
 		`navigate: Network error: https://iktao.cn/: client error (Connect): dns error: 不知道这样的主机。 (os error 11001) (-32000)`,
 		`navigate: Network error: https://x/: client error (Connect): [CERTIFICATE_VERIFY_FAILED] (-32000)`,
+		`navigate: Network error: Network error: https://blog.eray.cc/: error sending request for uri (https://blog.eray.cc/): client error (SendRequest): http2 error: stream error received: unexpected internal error encountered (-32000)`,
+		`navigate: page load error net::ERR_HTTP2_PROTOCOL_ERROR`,
 	}
 	for _, e := range site {
 		if !IsSiteNavTimeout(e) {
