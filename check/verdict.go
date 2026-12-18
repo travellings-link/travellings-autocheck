@@ -1,5 +1,7 @@
 package check
 
+import "net/http"
+
 // Verdict 沿用线上状态词汇（API 直接消费该字符串，新值需上游对齐后才能加）。
 type Verdict string
 
@@ -24,6 +26,7 @@ type Page struct {
 	FinalURL string
 	Status   int
 	HTML     string
+	Header   http.Header // raw 阶段响应头，用于识别 WAF/挑战页；渲染阶段可为空
 	Links    []string
 	FetchErr string // 非空表示传输层失败，Status=0
 }

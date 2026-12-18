@@ -58,9 +58,11 @@ func Raw(ctx context.Context, urlstr string, timeout time.Duration) check.Page {
 	cl := &http.Client{Timeout: timeout}
 
 	var buf []byte
+	var headers http.Header
 	status := 0
 	handle := func(r *http.Response) error {
 		status = r.StatusCode
+		headers = r.Header.Clone()
 		b, err := io.ReadAll(io.LimitReader(r.Body, maxBody))
 		if err != nil {
 			return err
@@ -99,6 +101,7 @@ func Raw(ctx context.Context, urlstr string, timeout time.Duration) check.Page {
 	}
 	p.Status = status
 	p.HTML = string(buf)
+	p.Header = headers
 	// FinalURL：resolved 后的 URL。requests 不给 final，用原始 url（重定向后
 	// 页面里的相对链接以最终域为 base，此处为近似，渲染阶段以浏览器 location 为准）。
 	p.FinalURL = urlstr

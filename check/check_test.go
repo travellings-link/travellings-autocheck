@@ -1,6 +1,7 @@
 package check
 
 import (
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -223,5 +224,22 @@ func TestEvaluateRouting(t *testing.T) {
 	}
 	if r.Verdict != Timeout {
 		t.Errorf("timeout/raw verdict = %v, want TIMEOUT", r.Verdict)
+	}
+}
+
+func TestWAFChallengeEscalates(t *testing.T) {
+	vercel := Page{Status: 429, Header: http.Header{"Server": []string{"Vercel"}},
+		HTML: "<title>Vercel Security Checkpoint</title>"}
+	if r := Evaluate(vercel, Raw); !r.Escalate || r.Verdict != Error || !strings.Contains(r.Evidence, "WAF challenge") {
+		t.Errorf("Vercel raw challenge should escalate as WAF, got %+v", r)
+	}
+	cf := Page{Status: 403, Header: http.Header{"Cf-Mitigated": []string{"challenge"}},
+		HTML: "<title>Just a moment...</title>"}
+	if r := Evaluate(cf, Raw); !r.Escalate || r.Verdict != Error {
+		t.Errorf("Cloudflare raw challenge should escalate, got %+v", r)
+	}
+	still := Page{Status: 200, HTML: "<title>Making sure you're not a bot!</title> Anubis proof-of-work"}
+	if r := Evaluate(still, JS); r.Escalate || r.Verdict != Error || !strings.Contains(r.Evidence, "WAF challenge") {
+		t.Errorf("persisting challenge should be WAF ERROR, not LOST, got %+v", r)
 	}
 }

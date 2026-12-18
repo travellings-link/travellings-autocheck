@@ -4,6 +4,8 @@ import (
 	"encoding/base64"
 	"net/url"
 	"strings"
+
+	"travellings-bot-go/internal/waf"
 )
 
 // 域名表：travellings.cn 系 + travellings.link + travellings.now.sh。host 精确等值比较（剥离 www 后），
@@ -241,6 +243,14 @@ func Evaluate(p Page, st Stage) Result {
 			return Result{Verdict: Error, Evidence: p.FetchErr, Escalate: true}
 		}
 		return Result{Verdict: Error, Evidence: p.FetchErr}
+	}
+	// WAF/挑战页：raw 阶段（无论 2xx 还是 403/429/468）升级到浏览器尝试通过 JS 挑战；
+	// 渲染后仍是挑战页则返回 ERROR + WAF 证据，不误判成 LOST。
+	if ch, ok := waf.Detect(p.Status, p.Header, p.HTML); ok {
+		if st == Raw {
+			return Result{Verdict: Error, Evidence: ch.Evidence, Escalate: true}
+		}
+		return Result{Verdict: Error, Evidence: ch.Evidence}
 	}
 	if p.Status < 200 || p.Status >= 300 {
 		// 非 2xx 一律终判，不升级到渲染。
