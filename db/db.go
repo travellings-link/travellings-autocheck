@@ -90,6 +90,23 @@ type VerdictUpdate struct {
 	// 从证据里判定）。只有它为真才补 go 标签——RUN 只代表找到了入口，
 	// 入口有 10 种，用 train/go-by-clouds 的站点不该被打上 go。
 	DefaultGoEntry bool
+	// Node 是产出该判定的巡查节点名，用于站长通知里说明是哪台节点查到的。
+	Node string
+}
+
+// NotifyTarget 是本轮写库后需要给站长发提醒的站点快照。
+// 只在 refail 实际递增到 3 的正倍数、且站长至少选择了一个联系渠道时返回。
+// 渠道语义与上游一致：issue / email 哪列为空就不走哪条渠道，两者都有则双发。
+type NotifyTarget struct {
+	SiteID int
+	Name   string
+	Link   string
+	Email  string
+	Issue  int
+	Refail int
+	Status string
+	Reason string
+	Node   string
 }
 
 // refailNext 计算 webs.refail（连续自动巡查失败次数）的新值。
@@ -120,11 +137,12 @@ func refailNext(oldStatus, newStatus string) (any, bool) {
 //
 // WAIT 不变量写进 SQL——status='WAIT' 且新值<>RUN 时保持 WAIT
 // （原 sqlModel.ts 的 beforeUpdate 语义）。单事务，幂等（按 id 覆盖）。
-func WriteVerdicts(db *gorm.DB, updates []VerdictUpdate) error {
+func WriteVerdicts(db *gorm.DB, updates []VerdictUpdate) ([]NotifyTarget, error) {
 	if len(updates) == 0 {
-		return nil
+		return nil, nil
 	}
-	return db.Transaction(func(tx *gorm.DB) error {
+	var targets []NotifyTarget
+	err := db.Transaction(func(tx *gorm.DB) error {
 		// 旧值批量预读：refail 要按「原本的状态」判定，tag 的 go 追加也要看旧值。
 		// 一轮上千个站点，逐条 SELECT 会把写库变成上千次往返。
 		ids := make([]int, 0, len(updates))
@@ -140,6 +158,9 @@ func WriteVerdicts(db *gorm.DB, updates []VerdictUpdate) error {
 			oldByID[w.ID] = w
 		}
 
+		// 记录本轮 refail 实际 +1 的站点及对应节点；RUN 归零、IGNORE/原 WAIT 保持原值
+		// 都不算「这一次失败」，不能拿历史碰巧是 3 的倍数重发通知。
+		failNodes := make(map[int]string)
 		for _, u := range updates {
 			cols := map[string]interface{}{
 				"status": gorm.Expr(
@@ -154,6 +175,9 @@ func WriteVerdicts(db *gorm.DB, updates []VerdictUpdate) error {
 				if next, changed := refailNext(old.Status, u.Status); changed {
 					cols["refail"] = next
 				}
+				if old.Status != statusWait && u.Status != statusRun && u.Status != statusIgnore {
+					failNodes[u.SiteID] = u.Node
+				}
 				// 命中入口 = 挂着开往外链，就该带上 go。避免 FIND_IN_SET
 				// （MySQL 专有）——本包测试跑 SQLite，必须两边都能用。
 				if u.DefaultGoEntry {
@@ -167,8 +191,53 @@ func WriteVerdicts(db *gorm.DB, updates []VerdictUpdate) error {
 				return res.Error
 			}
 		}
+		if len(failNodes) == 0 {
+			return nil
+		}
+		failIDs := make([]int, 0, len(failNodes))
+		for id := range failNodes {
+			failIDs = append(failIDs, id)
+		}
+		var rows []struct {
+			ID           int     `gorm:"column:id"`
+			Name         string  `gorm:"column:name"`
+			Link         string  `gorm:"column:link"`
+			Email        *string `gorm:"column:email"`
+			Issue        *int    `gorm:"column:issue"`
+			Refail       int     `gorm:"column:refail"`
+			Status       string  `gorm:"column:status"`
+			FailedReason *string `gorm:"column:failedReason"`
+		}
+		if err := tx.Table("webs").
+			Select("id, name, link, email, issue, refail, status, failedReason").
+			Where("id IN ? AND refail > 0 AND refail % 3 = 0 AND ((email IS NOT NULL AND email <> '') OR (issue IS NOT NULL AND issue > 0))", failIDs).
+			Order("id").Scan(&rows).Error; err != nil {
+			return err
+		}
+		for _, r := range rows {
+			reason := ""
+			if r.FailedReason != nil {
+				reason = *r.FailedReason
+			}
+			email := ""
+			if r.Email != nil {
+				email = *r.Email
+			}
+			issue := 0
+			if r.Issue != nil {
+				issue = *r.Issue
+			}
+			targets = append(targets, NotifyTarget{
+				SiteID: r.ID, Name: r.Name, Link: r.Link, Email: email, Issue: issue,
+				Refail: r.Refail, Status: r.Status, Reason: reason, Node: failNodes[r.ID],
+			})
+		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return targets, nil
 }
 
 // statusRun / TagGo 用常量而非字面量：判定语汇散落时最容易两处不一致。

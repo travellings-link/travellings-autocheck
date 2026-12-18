@@ -15,7 +15,7 @@ func newWebs(t *testing.T) *gorm.DB {
 		t.Fatalf("open: %v", err)
 	}
 	if err := d.Exec("CREATE TABLE webs (id INTEGER PRIMARY KEY, status TEXT, name TEXT, link TEXT, " +
-		"tag TEXT, failedReason TEXT, lastManualCheck DATETIME, refail INT NOT NULL DEFAULT 0)").Error; err != nil {
+		"email TEXT, issue INTEGER, tag TEXT, failedReason TEXT, lastManualCheck DATETIME, refail INT NOT NULL DEFAULT 0)").Error; err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	t.Cleanup(func() {
@@ -82,7 +82,7 @@ func TestWriteVerdictsAddsGoTagOnDefaultEntry(t *testing.T) {
 		SiteID: 1, Status: "RUN", Reason: "https://www.travellings.cn/go.html",
 		DefaultGoEntry: true,
 	}}
-	if err := WriteVerdicts(d, ups); err != nil {
+	if _, err := WriteVerdicts(d, ups); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	if got := tagOf(t, d, 1); got != "blog,tech,go" {
@@ -100,7 +100,7 @@ func TestWriteVerdictsSkipsGoTagForCustomEntry(t *testing.T) {
 		SiteID: 1, Status: "RUN", Reason: "https://www.travellings.cn/train.html",
 		DefaultGoEntry: false,
 	}}
-	if err := WriteVerdicts(d, ups); err != nil {
+	if _, err := WriteVerdicts(d, ups); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	if got := tagOf(t, d, 1); got != "blog,tech" {
@@ -114,7 +114,7 @@ func TestWriteVerdictsDoesNotDuplicateGoTag(t *testing.T) {
 	seed(t, d, 1, "RUN", "go,blog")
 
 	ups := []VerdictUpdate{{SiteID: 1, Status: "RUN", DefaultGoEntry: true}}
-	if err := WriteVerdicts(d, ups); err != nil {
+	if _, err := WriteVerdicts(d, ups); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	if got := tagOf(t, d, 1); got != "go,blog" {
@@ -127,7 +127,7 @@ func TestWriteVerdictsLeavesTagOnNonRun(t *testing.T) {
 	d := newWebs(t)
 	seed(t, d, 1, "RUN", "blog")
 
-	if err := WriteVerdicts(d, []VerdictUpdate{{SiteID: 1, Status: "LOST", Reason: "no entry"}}); err != nil {
+	if _, err := WriteVerdicts(d, []VerdictUpdate{{SiteID: 1, Status: "LOST", Reason: "no entry"}}); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	if got := tagOf(t, d, 1); got != "blog" {
@@ -140,7 +140,7 @@ func TestWriteVerdictsKeepsWaitInvariant(t *testing.T) {
 	d := newWebs(t)
 	seed(t, d, 1, "WAIT", "blog")
 
-	if err := WriteVerdicts(d, []VerdictUpdate{{SiteID: 1, Status: "LOST"}}); err != nil {
+	if _, err := WriteVerdicts(d, []VerdictUpdate{{SiteID: 1, Status: "LOST"}}); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	var st string
@@ -179,7 +179,7 @@ func TestWriteVerdictsMaintainsRefail(t *testing.T) {
 
 	write := func(u ...VerdictUpdate) {
 		t.Helper()
-		if err := WriteVerdicts(d, u); err != nil {
+		if _, err := WriteVerdicts(d, u); err != nil {
 			t.Fatalf("write: %v", err)
 		}
 	}
@@ -210,5 +210,72 @@ func TestWriteVerdictsMaintainsRefail(t *testing.T) {
 	write(VerdictUpdate{SiteID: 1, Status: "RUN"})
 	if got := refailOf(t, d, 1); got != 0 {
 		t.Errorf("RUN 应归零，得到 %d", got)
+	}
+}
+
+// 写库返回的通知目标：只包含本轮 refail 实际递增到 3 的正倍数、且至少选了一个联系渠道的站点；
+// issue/email 分别对应站长选择；两者都为空、RUN 归零、原 WAIT 保持原值、未到倍数的都不通知。
+func TestWriteVerdictsReturnsNotifyTargetsAtRefailMultiples(t *testing.T) {
+	d := newWebs(t)
+	for _, c := range []struct {
+		id, refail int
+		status     string
+		email      interface{}
+		issue      interface{}
+	}{
+		{1, 2, "LOST", "a@example.com", nil},
+		{2, 5, "ERROR", "b@example.com", nil},
+		{3, 8, "TIMEOUT", nil, 777},
+		{4, 4, "LOST", "d@example.com", 888},
+		{5, 3, "WAIT", "e@example.com", nil},
+		{6, 2, "LOST", nil, 999},
+		{7, 2, "LOST", "g@example.com", 1234},
+		{8, 2, "LOST", nil, nil},
+	} {
+		seed(t, d, c.id, c.status, "")
+		if err := d.Exec("UPDATE webs SET refail=?, email=?, issue=?, name=?, link=? WHERE id=?",
+			c.refail, c.email, c.issue, "站点"+string(rune('A'+c.id-1)), "https://example.com/"+string(rune('a'+c.id-1)), c.id).Error; err != nil {
+			t.Fatalf("seed more %d: %v", c.id, err)
+		}
+	}
+	targets, err := WriteVerdicts(d, []VerdictUpdate{
+		{SiteID: 1, Status: "LOST", Reason: "no entry after render", Node: "香港初七云"},
+		{SiteID: 2, Status: "ERROR", Reason: "x509: certificate expired", Node: "温州电信家宽"},
+		{SiteID: 3, Status: "TIMEOUT", Reason: "timeout", Node: "南京电信家宽"},
+		{SiteID: 4, Status: "LOST", Reason: "no entry", Node: "香港初七云"},
+		{SiteID: 5, Status: "LOST", Reason: "no entry", Node: "香港初七云"},
+		{SiteID: 6, Status: "RUN", Reason: "https://www.travellings.cn/go.html", Node: "香港初七云"},
+		{SiteID: 7, Status: "LOST", Reason: "no entry after render", Node: "香港初七云"},
+		{SiteID: 8, Status: "LOST", Reason: "no entry", Node: "香港初七云"},
+	})
+	if err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if len(targets) != 4 {
+		t.Fatalf("应返回 4 个通知目标（id1/2 仅邮箱、id3 仅 Issue、id7 双通道），得到 %d: %+v", len(targets), targets)
+	}
+	if targets[0].SiteID != 1 || targets[0].Refail != 3 || targets[0].Email != "a@example.com" ||
+		targets[0].Name != "站点A" || targets[0].Link != "https://example.com/a" ||
+		targets[0].Status != "LOST" || targets[0].Reason != "no entry after render" ||
+		targets[0].Node != "香港初七云" || targets[0].Issue != 0 {
+		t.Errorf("id1 通知目标字段不对: %+v", targets[0])
+	}
+	if targets[1].SiteID != 2 || targets[1].Refail != 6 || targets[1].Email != "b@example.com" ||
+		targets[1].Node != "温州电信家宽" || targets[1].Status != "ERROR" {
+		t.Errorf("id2 通知目标字段不对: %+v", targets[1])
+	}
+	if targets[2].SiteID != 3 || targets[2].Refail != 9 || targets[2].Email != "" || targets[2].Issue != 777 {
+		t.Errorf("id3 应仅返回 Issue 渠道目标: %+v", targets[2])
+	}
+	if targets[3].SiteID != 7 || targets[3].Refail != 3 || targets[3].Email != "g@example.com" || targets[3].Issue != 1234 {
+		t.Errorf("id7 应返回双通道目标: %+v", targets[3])
+	}
+	// 同站再失败一次：refail 3→4 不在倍数上，不再重复通知。
+	again, err := WriteVerdicts(d, []VerdictUpdate{{SiteID: 1, Status: "LOST", Reason: "no entry", Node: "香港初七云"}})
+	if err != nil {
+		t.Fatalf("write again: %v", err)
+	}
+	if len(again) != 0 {
+		t.Errorf("refail 3→4 不应再次触发通知，得到 %+v", again)
 	}
 }

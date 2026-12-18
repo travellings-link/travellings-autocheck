@@ -1,0 +1,100 @@
+package report
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+
+	"travellings-bot-go/db"
+	"travellings-bot-go/internal/maintainer"
+	"travellings-bot-go/internal/notice"
+)
+
+func stubNotifySends(t *testing.T) (sentEmails *int, alerts *[]maintainer.SystemAlert) {
+	t.Helper()
+	oldSend, oldNew := sendEmailFunc, newSiteNotifierFunc
+	oldAlert, oldCfg, oldEmail := alertSystemFunc, maintainerConfigFunc, emailEnabledFunc
+	t.Cleanup(func() {
+		sendEmailFunc, newSiteNotifierFunc = oldSend, oldNew
+		alertSystemFunc, maintainerConfigFunc, emailEnabledFunc = oldAlert, oldCfg, oldEmail
+	})
+	n := 0
+	var got []maintainer.SystemAlert
+	sendEmailFunc = func(context.Context, notice.Notice) (bool, error) {
+		n++
+		return true, nil
+	}
+	newSiteNotifierFunc = func() (*maintainer.SiteNotifier, error) {
+		return new(maintainer.SiteNotifier), nil
+	}
+	alertSystemFunc = func(_ context.Context, _ maintainer.Config, a maintainer.SystemAlert) error {
+		got = append(got, a)
+		return nil
+	}
+	maintainerConfigFunc = func() maintainer.Config {
+		return maintainer.Config{AppID: "id", PrivateKey: "key", InstallationID: "inst", Maintainer: "m"}
+	}
+	emailEnabledFunc = func() bool { return true }
+	return &n, &got
+}
+
+func notifyTargets(n int, withEmail, withIssue bool) []db.NotifyTarget {
+	out := make([]db.NotifyTarget, 0, n)
+	for i := 1; i <= n; i++ {
+		t := db.NotifyTarget{SiteID: i, Name: fmt.Sprintf("n%d", i), Link: "https://example.com", Refail: 3, Status: "LOST", Reason: "no entry"}
+		if withEmail {
+			t.Email = fmt.Sprintf("u%d@example.com", i)
+		}
+		if withIssue {
+			t.Issue = 1000 + i
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+// 11 个站各双渠道 = 22 条实际发送，超过阈值 20：逐站发送全部跳过，只开一张系统异常单。
+func TestNotifySitesFloodSkipsIndividualAndAlerts(t *testing.T) {
+	sent, alerts := stubNotifySends(t)
+	notifySites(notifyTargets(11, true, true))
+	if *sent != 0 {
+		t.Fatalf("超限时不得逐站发邮件, got %d", *sent)
+	}
+	if len(*alerts) != 1 {
+		t.Fatalf("超限应上报一次系统异常单, got %d", len(*alerts))
+	}
+	a := (*alerts)[0]
+	if a.Kind != "site-notify-flood" || a.Title != "站长提醒过多" {
+		t.Fatalf("系统异常单类型/标题不对: %+v", a)
+	}
+	for _, want := range []string{"22", "邮件 11", "Issue 评论 11", "超过阈值 20", "#1"} {
+		if !strings.Contains(a.Summary, want) {
+			t.Fatalf("Summary 缺 %q: %s", want, a.Summary)
+		}
+	}
+}
+
+// 恰好 20 条（10 个站双渠道）未超阈值：正常逐站发送，不触发系统异常。
+func TestNotifySitesAtLimitStillSends(t *testing.T) {
+	sent, alerts := stubNotifySends(t)
+	notifySites(notifyTargets(10, true, true))
+	if *sent != 10 {
+		t.Fatalf("阈值内应逐站发 10 封邮件, got %d", *sent)
+	}
+	if len(*alerts) != 0 {
+		t.Fatalf("未超阈值不应开系统异常单, got %d", len(*alerts))
+	}
+}
+
+// 仅邮件渠道：21 封也超阈值，同样只开系统异常单。
+func TestNotifySitesEmailOnlyFlood(t *testing.T) {
+	sent, alerts := stubNotifySends(t)
+	notifySites(notifyTargets(21, true, false))
+	if *sent != 0 || len(*alerts) != 1 {
+		t.Fatalf("21 封邮件应跳过逐站发送并告警: sent=%d alerts=%d", *sent, len(*alerts))
+	}
+	if !strings.Contains((*alerts)[0].Summary, "邮件 21") {
+		t.Fatalf("Summary 应注明邮件 21: %s", (*alerts)[0].Summary)
+	}
+}

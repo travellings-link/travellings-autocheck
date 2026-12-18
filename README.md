@@ -389,6 +389,21 @@ DB_DRIVER=mysql
 DB_DSN=user:pass@tcp(127.0.0.1:3306)/dbname  # 按需调整
 FEISHU_WEBHOOK=https://open.feishu.cn/open-apis/bot/v2/hook/xxxx  # 可选，留空则跳过通知
 MS_TOKEN=换成长随机串  # 主从模式才需要：与该轮 master 的 --token 一致
+AUTOCHECK_NODE=香港初七云  # 本机巡查节点名；也可用 --node，留空退回主机名
+
+# 站长邮件提醒（可选，SMTP_HOST 留空则跳过）
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587                       # 465 用隐式 TLS；其他端口在服务器支持时自动 STARTTLS
+SMTP_USER=noreply@travellings.cn
+SMTP_PASS=change-me
+SMTP_FROM=noreply@travellings.cn    # 可选，默认 noreply@travellings.cn
+
+# 站长 Issue 提醒（可选；复用 GITHUB_APP_*，不需要 GITHUB_MAINTAINER）
+# App 需对 travellings-link/travellings 有 Issues 写权限
+# GITHUB_APP_ID=123456
+# GITHUB_APP_INSTALLATION_ID=12345678
+# GITHUB_APP_PRIVATE_KEY=/etc/autocheck-app.pem
+# GITHUB_SITE_REPO=travellings-link/travellings  # 可选，默认就是它
 ```
 
 ```sh
@@ -401,6 +416,8 @@ journalctl -u autocheck.service -u obscura.service
 
 每轮跑完自动发一张飞书交互卡片（`FEISHU_WEBHOOK` 未配置则跳过；文本含「巡查」满足关键词鉴权）。标题颜色 = 本轮是否实际写库：green 已写入，red 未写入（dry-run / 中断 / 闸门丢弃 / 写库失败）——群里扫一眼就知道要不要补跑。
 
+**站长提醒**：每轮写库后，站点 `refail` 实际递增到 3 的正倍数（3、6、9…）时发送一次，渠道严格按 `webs.issue` / `webs.email` 是否为空选择：只填 `issue` 就在对应 Issue 下评论，只填 `email` 就发邮件，两者都有则双发；都没填则跳过。邮件发件人为 `noreply@travellings.cn`、Reply-To 为 `contact@travellings.cn`；邮件与 Issue 评论都按站点实际失败类型给出针对性检查建议，并注明触发本次巡查的节点名。某个渠道发送失败只记日志，不影响写库结果和其他渠道。
+
 巡查连不上 `--cdp-url` 会静默回退本地 Chrome，所以 Obscura 必须先于巡查就绪：`Requires=` 拉起它、`After=` 排好顺序、`PartOf=` 让它在巡查单元停止时一并停掉（`Type=oneshot` 跑完即停，不会跨轮驻留）。内存相关的参数需依环境配置针对调整。
 
 ## 主从部署（master / worker 拉模式）
@@ -409,6 +426,14 @@ journalctl -u autocheck.service -u obscura.service
 （timer 调起，D2），维护 HTTP/Browser 两条待派发队列 + 已派发哈希表 + 已响应队列（纯内存、轮末即焚）；
 `bot worker` 主动连 master **拉**任务、逐条回传——master 不追 worker 死活，NAT 后无妨，
 天然背压与负载均衡。worker 绝不原地重试/升级：一切结果回 master 重分配。
+
+**节点轮转重试**：worker 每次 Pull 上报节点名（`--node` / `AUTOCHECK_NODE` / 主机名），
+master 动态记录本轮参与节点和每个站被哪些节点拉过。单站单腿最多派发
+`1 + --http-retries`（HTTP 腿）/ `1 + --render-retries`（Browser 腿）次；重试优先派给
+未拉过该站的节点，本节点已拉过的任务在它再次拉取时挪到待派队列末尾。达到最大重试次数后，
+不管是否所有节点都返回过异常，都继承最后一次异常（含 IGNORE，清理不写库标记后）落库；
+只有最大派发次数 >= 节点数时，调度才可能让每个节点都各试一次。节点中途下线由活跃 Pull/
+在途租约 + 10s 空闲宽限判定，已试节点可按剩余重试预算接手。
 
 三个必踩的坑，先说死：
 
@@ -427,6 +452,13 @@ DB_DSN=user:pass@tcp(127.0.0.1:3306)/dbname
 MS_TOKEN=换成长随机串            # master --token 与所有 worker --token 用同一个
 FEISHU_WEBHOOK=https://open.feishu.cn/open-apis/bot/v2/hook/xxxx  # 可选，通知仍只在 master 轮末发
 
+# 站长提醒只在 master 轮末写库后发（worker 不碰 DB）。
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_USER=noreply@travellings.cn
+SMTP_PASS=change-me
+SMTP_FROM=noreply@travellings.cn  # 可选，默认 noreply@travellings.cn
+
 # 可选：把本轮判为 IGNORE（结果不可信）的站点推给主要维护者（轮末统一推）。
 # 不超过 20 条按站点开 Issue（已开过就在原 Issue 里追加评论），超过则只开一张系统异常单。
 # 留空任何一项 = 整体跳过。
@@ -435,6 +467,9 @@ GITHUB_APP_ID=123456             # 有组织权限的 GitHub App
 GITHUB_APP_INSTALLATION_ID=12345678
 GITHUB_APP_PRIVATE_KEY=/etc/ms-master-app.pem  # 直接写 PEM 内容也可以，但不能跨行塞进 env
 GITHUB_REPO=travellings-link/travellings-autocheck  # 可选，留空即本仓库
+# 站长 Issue 提醒复用上面的 GITHUB_APP_*，但不要求 GITHUB_MAINTAINER；
+# 默认评论到 travellings-link/travellings，需给该仓库 Issues 写权限。
+GITHUB_SITE_REPO=travellings-link/travellings  # 可选，默认就是它
 ```
 
 `MS_DRY_RUN=1` 同样有效：给 systemd 拉起的一次性演练用。unit 的 `ExecStart` 里写死了 `--write`，
@@ -534,12 +569,15 @@ TimeoutStartSec=600
   没等到就永远发不出 `READY=1`——留着默认 90 秒就等于「master 晚起 91 秒，worker 被 systemd 掐死」。
 
 worker 一侧只需改类型与超时，其余不变（`MS_TOKEN` 必须在 `/etc/autocheck.env` 里——
-`ms-master.env` 只存在于 master 机）：
+`ms-master.env` 只存在于 master 机）。每个 worker 在 `/etc/autocheck.env` 里配置自己的
+`AUTOCHECK_NODE`（例如 `香港初七云` / `温州电信家宽` / `南京电信家宽`），或给命令加 `--node`；
+节点会在回传结果时一并上报，用于站长提醒中的「触发巡查节点」，未配置时退回主机名：
 
 ```ini
 [Service]
 Type=notify
 EnvironmentFile=/etc/autocheck.env
+# AUTOCHECK_NODE=温州电信家宽  # 写在 EnvironmentFile 中，或用 --node 传
 ExecStart=/usr/local/bin/bot worker --master ms.internal:9500 --token "$MS_TOKEN" --http-workers 20 --browser-workers 4
 # 关键：master 没上线就一直等，不设超时（见上方坑②）
 TimeoutStartSec=infinity

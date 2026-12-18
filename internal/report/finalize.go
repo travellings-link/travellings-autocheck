@@ -1,7 +1,13 @@
 package report
 
 import (
+	"context"
+	"fmt"
+	"strings"
+
 	"travellings-bot-go/db"
+	"travellings-bot-go/internal/maintainer"
+	"travellings-bot-go/internal/notice"
 	"travellings-bot-go/pipeline"
 
 	"github.com/rs/zerolog"
@@ -13,6 +19,21 @@ var pkglog = zerolog.Nop()
 
 // SetLogger 让调用方把配置好的 logger 传进来。
 func SetLogger(l zerolog.Logger) { pkglog = l }
+
+// siteNotifyPerRoundLimit 是一轮内逐站发送站长提醒的条数上限（按实际发出的
+// 邮件 + Issue 评论总数计）。超过阈值说明不是个别站点到期，可能是本轮批量
+// 失败或数据异常；此时逐站发信/评论会打扰大量站长，改为只开一张系统异常单。
+// 阈值与 IGNORE 逐站开单的 ignorePerRoundLimit 保持一致。
+const siteNotifyPerRoundLimit = 20
+
+// 发送/告警接点做成包级变量，测试可替换，避免真实 SMTP/GitHub 网络依赖。
+var (
+	sendEmailFunc        = notice.SendEmail
+	newSiteNotifierFunc  = maintainer.NewSiteNotifierFromEnv
+	alertSystemFunc      = maintainer.Alert
+	maintainerConfigFunc = maintainer.FromEnv
+	emailEnabledFunc     = notice.EmailEnabled
+)
 
 // Finalize 执行轮末「占比闸门→写回」共享逻辑（MS_TASK §5：bot run 与 master 各调一次，
 // 不复制实现）。调用前提：非中断、cfg.Write 已开、d 非 nil——这些判断留在调用方，
@@ -40,11 +61,100 @@ func Finalize(d *gorm.DB, verdicts []pipeline.Verdict, minPct float64) (written 
 // bot run 与 master 共用同一实现。日志措辞与抽取前 runOnce 一致。
 func Write(d *gorm.DB, verdicts []pipeline.Verdict) error {
 	ups := Updates(verdicts)
-	if err := db.WriteVerdicts(d, ups); err != nil {
+	targets, err := db.WriteVerdicts(d, ups)
+	if err != nil {
 		return err
 	}
 	pkglog.Info().Int("sites", len(ups)).Msg("已写回")
+	notifySites(targets)
 	return nil
+}
+
+// notifySites 按站长在 webs.issue / webs.email 中选择的渠道发送提醒：
+// 单有哪个就发哪个，两者都有就双发；某一渠道失败只记日志，不影响写库结果和其他渠道。
+func notifySites(targets []db.NotifyTarget) {
+	if len(targets) == 0 {
+		return
+	}
+	commenter, cerr := newSiteNotifierFunc()
+	if cerr != nil {
+		pkglog.Error().Err(cerr).Msg("初始化站长 Issue 通知失败")
+	}
+	emailOn := emailEnabledFunc()
+	emailN, issueN := 0, 0
+	for _, t := range targets {
+		if emailOn && strings.TrimSpace(t.Email) != "" {
+			emailN++
+		}
+		if commenter != nil && t.Issue > 0 {
+			issueN++
+		}
+	}
+	total := emailN + issueN
+	if total > siteNotifyPerRoundLimit {
+		pkglog.Warn().Int("targets", len(targets)).Int("emails", emailN).
+			Int("issues", issueN).Int("limit", siteNotifyPerRoundLimit).
+			Msg("站长提醒过多，跳过逐站发送并上报系统异常")
+		if err := alertNotifyFlood(targets, emailN, issueN, total); err != nil {
+			pkglog.Error().Err(err).Msg("站长提醒过多，系统异常单发送失败")
+		}
+		return
+	}
+	for _, t := range targets {
+		n := notice.Notice{
+			SiteID: t.SiteID, Name: t.Name, Link: t.Link, Email: t.Email,
+			Refail: t.Refail, Status: t.Status, Reason: t.Reason, Node: t.Node,
+		}
+		if emailOn && strings.TrimSpace(t.Email) != "" {
+			sent, err := sendEmailFunc(context.Background(), n)
+			if err != nil {
+				pkglog.Error().Err(err).Int("site_id", t.SiteID).Int("refail", t.Refail).Msg("站长邮件通知发送失败")
+			} else if sent {
+				pkglog.Info().Int("site_id", t.SiteID).Int("refail", t.Refail).Msg("站长邮件通知已发送")
+			}
+		}
+		if t.Issue > 0 {
+			if commenter == nil {
+				continue
+			}
+			if err := commenter.Comment(context.Background(), t.Issue, notice.IssueComment(n)); err != nil {
+				pkglog.Error().Err(err).Int("site_id", t.SiteID).Int("issue", t.Issue).Msg("站长 Issue 回复发送失败")
+			} else {
+				pkglog.Info().Int("site_id", t.SiteID).Int("issue", t.Issue).Msg("站长 Issue 回复已发送")
+				// 提醒评论已发出：把已关闭的站长 Issue 重新打开，回到 Open 列表等待处理。
+				// 失败只记日志，不影响已经发出的评论和其他站点通知。
+				if err := commenter.Reopen(context.Background(), t.Issue); err != nil {
+					pkglog.Error().Err(err).Int("site_id", t.SiteID).Int("issue", t.Issue).Msg("站长 Issue 重新打开失败")
+				} else {
+					pkglog.Info().Int("site_id", t.SiteID).Int("issue", t.Issue).Msg("站长 Issue 已重新打开")
+				}
+			}
+		}
+	}
+}
+
+// alertNotifyFlood 复用维护者系统异常单：同一 Kind 在 open 期间只留一张，
+// 后续再超限就往原单追加评论，避免故障持续期间每天刷出新单。
+func alertNotifyFlood(targets []db.NotifyTarget, emails, issues, total int) error {
+	cfg := maintainerConfigFunc()
+	if cfg.AppID == "" || cfg.PrivateKey == "" || cfg.InstallationID == "" {
+		return fmt.Errorf("未配置 GITHUB_APP_*，无法开系统异常单")
+	}
+	sample := make([]string, 0, 5)
+	for _, t := range targets {
+		if len(sample) >= 5 {
+			break
+		}
+		sample = append(sample, fmt.Sprintf("#%d", t.SiteID))
+	}
+	summary := fmt.Sprintf("本轮站长提醒共 %d 条（邮件 %d、Issue 评论 %d），超过阈值 %d 条；已跳过逐站发送，避免批量打扰站长。",
+		total, emails, issues, siteNotifyPerRoundLimit)
+	if len(sample) > 0 {
+		summary += "\n\n样例站点：" + strings.Join(sample, "、")
+	}
+	return alertSystemFunc(context.Background(), cfg, maintainer.SystemAlert{
+		Kind: "site-notify-flood", Title: "站长提醒过多", Summary: summary,
+	})
 }
 
 // FinishRound 是轮末写库的完整决策：--limit 轮跳过占比闸门直写（调试/灰度语义），

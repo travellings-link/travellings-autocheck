@@ -448,9 +448,12 @@ func sendSMTP(ctx context.Context, cfg smtpConfig, fromAddr, toAddr string, msg 
 
 // SendEmail 发送一封站长提醒邮件。SMTP_HOST 未配置时静默跳过（返回 sent=false, err=nil），
 // 收件人取 Notice.Email，From 默认 noreply@travellings.cn，Reply-To 为 contact@travellings.cn。
+// EmailEnabled 报告邮件渠道是否已配置（SMTP_HOST 非空），供批量发送前统计实际渠道。
+func EmailEnabled() bool { return strings.TrimSpace(os.Getenv("SMTP_HOST")) != "" }
+
 func SendEmail(ctx context.Context, n Notice) (sent bool, err error) {
 	cfg := loadSMTPConfig()
-	if cfg.Host == "" {
+	if !EmailEnabled() {
 		pkglog.Debug().Msg("未配置 SMTP_HOST，跳过邮件通知")
 		return false, nil
 	}
