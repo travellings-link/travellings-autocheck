@@ -47,6 +47,9 @@ func TestGenericWindowOpenAction(t *testing.T) {
 	if !strings.Contains(genericWindowOpenAction, "data-travel-url") || !strings.Contains(genericWindowOpenAction, "atob") {
 		t.Fatal("通用适配脚本应支持 data-travel-url 与 data-url Base64")
 	}
+	if !strings.Contains(genericScriptScanAction, "travellings") || !strings.Contains(genericScriptScanAction, "document.scripts") {
+		t.Fatal("通用脚本扫描兜底缺少同源脚本提取逻辑")
+	}
 }
 
 func TestAppendUniqueLinks(t *testing.T) {

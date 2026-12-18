@@ -58,6 +58,9 @@ func applySiteActions(ctx context.Context, p *check.Page) {
 		extra = runGenericWindowOpenAction(ctx, p.FinalURL)
 	}
 	if len(extra) == 0 {
+		extra = runGenericScriptScanAction(ctx, p.FinalURL)
+	}
+	if len(extra) == 0 {
 		return
 	}
 	p.Links = appendUniqueLinks(p.Links, extra...)
