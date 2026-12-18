@@ -28,6 +28,7 @@ func TestIsDefaultGoEntry(t *testing.T) {
 
 		// 跳转参数包装：解出真实目标后再判
 		{"https://www.travellings.cn/go.html (via url=)", true},
+		{"https://www.travellings.cn/go.html (via url=base64)", true},
 		{"https://www.travellings.cn/train.html (via goto=)", false},
 
 		// 非法/非开往域名

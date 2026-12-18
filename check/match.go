@@ -1,6 +1,7 @@
 package check
 
 import (
+	"encoding/base64"
 	"net/url"
 	"strings"
 )
@@ -151,6 +152,15 @@ func matchRedirect(raw string) (string, bool) {
 		if dec, err := url.QueryUnescape(v); err == nil {
 			v = dec
 		}
+		// 有些站点的跳转页把目标 URL 做 Base64（标准或 URL-safe、可无 padding）
+		// 放在 url= 参数里，例如 /go/?url=aHR0cHM6Ly93d3cudHJhdmVsbGluZ3MuY24vZ28uaHRtbA。
+		if !strings.Contains(v, "://") {
+			if decoded, ok := decodeBase64URL(v); ok {
+				if ev, ok := matchURL(decoded); ok {
+					return ev + " (via " + name + "=base64)", true
+				}
+			}
+		}
 		// 参数值可能是相对形态，先对宿主基址绝对化再判
 		if !strings.Contains(v, "://") {
 			base, err2 := url.Parse(raw)
@@ -164,6 +174,27 @@ func matchRedirect(raw string) (string, bool) {
 		if ev, ok := matchURL(v); ok {
 			return ev + " (via " + name + "=)", true
 		}
+	}
+	return "", false
+}
+
+// decodeBase64URL 解码 Base64 跳转参数：兼容 URL-safe 字符、有无 padding，
+// 仅当解码结果看起来是 http(s) URL 时才返回，避免把普通参数误当 URL。
+func decodeBase64URL(s string) (string, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", false
+	}
+	s = strings.ReplaceAll(s, "-", "+")
+	s = strings.ReplaceAll(s, "_", "/")
+	s = strings.TrimRight(s, "=")
+	b, err := base64.RawStdEncoding.DecodeString(s)
+	if err != nil {
+		return "", false
+	}
+	out := string(b)
+	if strings.HasPrefix(out, "http://") || strings.HasPrefix(out, "https://") {
+		return out, true
 	}
 	return "", false
 }

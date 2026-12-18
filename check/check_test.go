@@ -57,6 +57,9 @@ func TestRedirectParam(t *testing.T) {
 		{"https://www.zihan.show/external_link_security_jump.html?jump_url=https%3A%2F%2Fwww.travellings.cn%2Fgo.html", true},
 		{"https://www.zihan.show/external_link_security_jump.html?jump_url=https://www.travellings.cn/", true}, // 根路径已放行
 		{"https://imgurl.dao.js.cn/go.php?url=https%3A%2F%2Fwww.travellings.cn%2F", true},
+		{"https://blog.mcxiaochen.top/go/?url=aHR0cHM6Ly93d3cudHJhdmVsbGluZ3MuY24vZ28uaHRtbA", true},
+		{"https://blog.mcxiaochen.top/go/?url=aHR0cHM6Ly93d3cudHJhdmVsbGluZ3MuY24vZ28uaHRtbA==", true},
+		{"https://blog.mcxiaochen.top/go/?url=aHR0cHM6Ly9leGFtcGxlLmNvbS8", false},
 		{"https://blog.example.com/go?next=https://example.com", false},
 	}
 	for _, c := range cases {
