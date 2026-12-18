@@ -24,6 +24,10 @@ func TestSiteActionForKnownHostOnly(t *testing.T) {
 	if !ok || !strings.Contains(ecylt.script, "travellings") {
 		t.Fatalf("ecylt 站点适配脚本未命中: ok=%v", ok)
 	}
+	y2k, ok := siteActionFor("https://y2k.numb.tech/")
+	if !ok || !strings.Contains(y2k.script, "desktop-icon") {
+		t.Fatalf("y2k 站点适配脚本未命中: ok=%v", ok)
+	}
 }
 
 func TestGenericWindowOpenAction(t *testing.T) {
