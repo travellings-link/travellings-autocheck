@@ -11,8 +11,12 @@ const daoDetailsAction = `(async () => {
     if (!d) await sleep(200);
   }
   if (!d) return [];
-  const summary = d.querySelector('summary');
-  if (!d.open && summary) summary.click();
+  // 不用 summary.click()：Obscura 下原生 click 不会切换 details；直接设 open 并派发 toggle，
+  // 兼容本地 Chrome 与 Obscura。cert-badges.js 监听 details 的 toggle 事件加载徽章。
+  if (!d.open) {
+    d.open = true;
+    d.dispatchEvent(new Event('toggle'));
+  }
   const deadline = Date.now() + 15000;
   while (Date.now() < deadline) {
     const links = [...d.querySelectorAll('.beian a[href]')].map((a) => a.href);

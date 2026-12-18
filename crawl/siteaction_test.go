@@ -11,7 +11,7 @@ func TestSiteActionForKnownHostOnly(t *testing.T) {
 		t.Fatalf("awaae 站点适配脚本未命中: ok=%v", ok)
 	}
 	daoAct, ok := siteActionFor("https://blog.dao.js.cn/")
-	if !ok || !strings.Contains(daoAct.script, "cert-badges") || !strings.Contains(daoAct.script, "summary.click") {
+	if !ok || !strings.Contains(daoAct.script, "cert-badges") || !strings.Contains(daoAct.script, "dispatchEvent(new Event('toggle'))") {
 		t.Fatalf("dao.js.cn 站点适配脚本未命中: ok=%v", ok)
 	}
 	if daoAct.timeout.Seconds() < 15 {
