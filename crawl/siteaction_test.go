@@ -26,6 +26,9 @@ func TestGenericWindowOpenAction(t *testing.T) {
 	if !strings.Contains(genericWindowOpenAction, "window.open") || !strings.Contains(genericWindowOpenAction, "开往") || !strings.Contains(genericWindowOpenAction, "travelling") {
 		t.Fatal("通用 window.open 适配脚本缺少关键匹配逻辑")
 	}
+	if !strings.Contains(genericWindowOpenAction, "onclick") || !strings.Contains(genericWindowOpenAction, "data-url") {
+		t.Fatal("通用适配脚本应提取 onclick/data-url 属性里的跳转 URL")
+	}
 }
 
 func TestAppendUniqueLinks(t *testing.T) {

@@ -17,6 +17,18 @@ const genericWindowOpenAction = `(async () => {
   const origOpen = window.open;
   window.open = function(url) { if (url) opened.push(String(url)); return null; };
   try {
+    // 先静态提取 onclick / data-url / data-href / javascript: href 里的 URL：
+    // 有些站点点击后先弹确认框，最终 URL 已经写在 onclick 属性里（如 satinau.cn），
+    // 不需要真的点开弹窗/二次确认。
+    const attrUrls = [];
+    const attrSel = '[onclick],[data-url],[data-href],[href^="javascript:"]';
+    for (const el of document.querySelectorAll(attrSel)) {
+      for (const attr of ['onclick', 'data-url', 'data-href', 'href']) {
+        const val = el.getAttribute(attr) || '';
+        for (const m of val.matchAll(/https?:\/\/[^\s"'<>]+/g)) attrUrls.push(m[0]);
+      }
+    }
+    if (attrUrls.length > 0) return [...new Set(attrUrls)];
     const visible = (el) => {
       const r = el.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) return false;
