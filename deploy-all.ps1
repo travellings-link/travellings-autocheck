@@ -62,7 +62,7 @@ if ($DryRun) { $Start = $true }   # 演练要见证一轮跑完才有意义
 
 # —— 集群拓扑 ——
 $Master     = 'tvhk'                        # master 机：先起 automaster
-$Hosts      = @('opiz3', 'ymqc', 'tvhk')    # 全部节点（含 master 自己）
+$Hosts      = @('opiz3', 'ymtc', 'tvhk')    # 全部节点（含 master 自己）
 $BotPath    = '/root/travellings-autocheck/bot'
 $RepoDir    = $PSScriptRoot
 $OutDir     = Join-Path $RepoDir 'dist'
