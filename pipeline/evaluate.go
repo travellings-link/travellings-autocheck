@@ -13,6 +13,7 @@ package pipeline
 import (
 	"context"
 	"strconv"
+	"strings"
 	"time"
 
 	"travellings-bot-go/check"
@@ -67,6 +68,7 @@ func EvaluateURL(ctx context.Context, cdpURL, urlstr string, timeout, jsSettle t
 	p := crawl.Raw(rawCtx, urlstr, timeout)
 	cancelRaw()
 	res := check.Evaluate(p, check.Raw)
+	wafEscalated := res.Escalate && strings.HasPrefix(res.Evidence, "WAF challenge:")
 	out := EvalResult{Stage: check.Raw, Raw: res, RawMS: time.Since(rawStart)}
 	if !res.Escalate && !o.ForceRender {
 		out.Verdict = Verdict{SiteID: 0, URL: urlstr, Status: res.Verdict, Stage: check.Raw, Evidence: res.Evidence}
@@ -180,7 +182,8 @@ func EvaluateURL(ctx context.Context, cdpURL, urlstr string, timeout, jsSettle t
 	// 强制渲染时，浏览器若报不出文档状态码（旧内核没有 responseStatus），
 	// Page.Status 会停在导航时写的 200，把 raw 已经拿到的 403/404 抹掉。
 	// raw 的状态码是服务端给的事实，这里以它为准，避免同一次检查自相矛盾。
-	if p2.Status >= 200 && p2.Status < 300 && p.Status != 0 && (p.Status < 200 || p.Status >= 300) {
+	// WAF 挑战升级渲染时，raw 的 403/429 只是挑战响应；浏览器通过挑战后不能再用旧状态覆盖。
+	if !wafEscalated && p2.Status >= 200 && p2.Status < 300 && p.Status != 0 && (p.Status < 200 || p.Status >= 300) {
 		p2.Status = p.Status
 	}
 	res2 := check.Evaluate(p2, check.JS)
