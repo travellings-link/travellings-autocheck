@@ -77,3 +77,60 @@ func DetectHTML(html string) (Challenge, bool) {
 	}
 	return Detect(0, nil, html)
 }
+
+// AdviceFor 根据 check 产生的 WAF 证据返回站长可执行的排查建议。
+// 只处理以 "WAF challenge:" 开头的证据；其他错误返回 ok=false。
+func AdviceFor(evidence string) (summary string, tips []string, ok bool) {
+	l := strings.ToLower(strings.TrimSpace(evidence))
+	if !strings.Contains(l, "waf challenge:") {
+		return "", nil, false
+	}
+	switch {
+	case strings.Contains(l, "edgeone"):
+		return "站点被腾讯云 EdgeOne 的 Bot 管理验证码页（Security Verification）拦截，自动巡查无法完成交互式验证。", []string{
+			"在 EdgeOne 控制台的 Bot 管理 / 安全防护中检查该站点的验证码或挑战规则；",
+			"将巡查节点 IP 或 Travellings Check Bot 的 UA 加入白名单，或关闭首页的强制验证码；",
+			"EdgeOne 的交互式验证码无法由自动巡查稳定通过，放行后请确认首页能直接返回开往入口。",
+		}, true
+	case strings.Contains(l, "safeline") || strings.Contains(l, "雷池"):
+		return "站点被雷池 WAF 的人机验证/拦截页拦住（常见 HTTP 468），巡查没有拿到正常页面。", []string{
+			"检查雷池控制台的人机验证、频率限制与自定义规则，确认是否命中巡查节点；",
+			"将巡查节点 IP 加入白名单，或对首页与开往入口路径放行；",
+			"放行后确认首页返回正常 200 且包含开往入口。",
+		}, true
+	case strings.Contains(l, "vercel"):
+		return "站点触发了 Vercel Security Checkpoint，巡查请求被要求先通过浏览器安全验证。", []string{
+			"检查 Vercel 项目的 Security / Firewall 设置，确认是否开启 Attack Challenge Mode 或自定义 Challenge 规则；",
+			"为巡查节点 IP / UA 配置白名单放行，或临时关闭该站点的 Security Checkpoint；",
+			"放行后确认首页仍能直接访问并保留开往入口。",
+		}, true
+	case strings.Contains(l, "cloudflare"):
+		return "站点被 Cloudflare 的 Bot 管理/挑战页拦截，巡查节点收到的是验证页而不是站点内容。", []string{
+			"检查 Cloudflare 控制台的 Security → Bots / WAF，确认是否启用了 Bot Fight Mode、Managed Challenge 或首页挑战规则；",
+			"将巡查节点 IP 或请求 UA 加入 WAF 白名单（Allowlist），或对开往入口所在路径降低挑战等级；",
+			"放行后确认首页仍能直接看到开往入口。",
+		}, true
+	case strings.Contains(l, "anubis"):
+		return "站点启用了 Anubis 的 proof-of-work 反爬挑战，巡查节点未通过挑战。", []string{
+			"检查站点 Anubis 的 allowlist / 规则配置；",
+			"将巡查节点 IP 或 Travellings Check Bot 的 UA 加入白名单/允许列表，或对开往入口路径放行；",
+			"如果无法放行，请提供一个无需挑战即可访问的静态入口页。",
+		}, true
+	case strings.Contains(l, "esa") || strings.Contains(l, "aliyun"):
+		return "站点被阿里云 WAF / ESA 的 JS 挑战或人机验证拦截。", []string{
+			"检查 ESA / WAF 的 Bot 管理、JS 挑战与频率限制规则；",
+			"将巡查节点 IP / UA 加入白名单，或放行首页路径；",
+			"确认放行后首页直接返回正常内容。",
+		}, true
+	case strings.Contains(l, "guard"):
+		return "站点被自定义 _guard 挑战脚本拦截，巡查没有拿到正常页面。", []string{
+			"检查站点 _guard / 自定义反爬脚本的放行规则；",
+			"将巡查节点 IP / UA 加入白名单，或对首页与开往入口路径放行。",
+		}, true
+	default:
+		return "站点被 WAF/反爬挑战页拦截，巡查未拿到正常页面。", []string{
+			"检查站点的 WAF / CDN Bot 管理或人机验证规则；",
+			"将巡查节点 IP / UA 加入白名单，并确认首页可直接访问且包含开往入口。",
+		}, true
+	}
+}

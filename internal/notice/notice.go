@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"travellings-bot-go/internal/waf"
 )
 
 const (
@@ -84,6 +85,9 @@ func failureInfo(status, reason string) (string, []string) {
 	st := strings.ToUpper(strings.TrimSpace(status))
 	low := strings.ToLower(reason)
 	code, codeErr := strconv.Atoi(st)
+	if summary, tips, ok := waf.AdviceFor(reason); ok {
+		return summary, tips
+	}
 
 	switch {
 	case st == "LOST" || strings.Contains(low, "no entry"):
