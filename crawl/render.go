@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"travellings-bot-go/check"
+	"travellings-bot-go/internal/waf"
 
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/emulation"
@@ -338,6 +339,7 @@ func Rendered(ctx context.Context, cdpURL, urlstr string, settle time.Duration, 
 	// 上限是 navCtx 的 settle+35s。只有等到那时仍不 complete 才算真超时，
 	// 此时结论确实是「未知」，走 TIMEOUT（不写库）而不是硬判 LOST。
 	loaded := false
+	wafExtended := false
 	// finish 收尾：补一次 HTML 让 specialCases 签名匹配生效，留作证据。
 	finish := func() (check.Page, error) {
 		if cfg.perf != nil {
@@ -347,7 +349,13 @@ func Rendered(ctx context.Context, cdpURL, urlstr string, settle time.Duration, 
 				Int64("elapsed_ms", time.Since(navStart).Milliseconds()).
 				Msg("渲染：收尾，读取性能指标")
 		}
-		p.HTML = grabOuterHTML(navCtx)
+		// navCtx 可能已经到预算上限（挑战页迟迟不 complete）；用 tctx 派生短上下文取 DOM，
+		// 避免 grabOuterHTML 因 navCtx 过期返回空串，把 WAF 挑战页误判成 LOST。
+		htmlCtx, hcancel := context.WithTimeout(tctx, 3*time.Second)
+		if html := grabOuterHTML(htmlCtx); html != "" {
+			p.HTML = html
+		}
+		hcancel()
 		// 常规 a[href] 扫描与 HTML 签名都未命中时，才执行极少数站点的显式交互适配
 		// （站点规则在 siteactions*.go，渲染核心只调用 applySiteActions）。
 		if hit == nil || !hit(p) {
@@ -417,8 +425,29 @@ func Rendered(ctx context.Context, cdpURL, urlstr string, settle time.Duration, 
 		case <-deadline:
 			// 命中窗口结束：已加载完整 → 确实没有入口，判 LOST；
 			// 尚未加载完 → 继续等 load（deadline 置 nil 后只剩 tick 与 navCtx）。
+			if !wafExtended {
+				html := grabOuterHTML(navCtx)
+				if ch, ok := waf.DetectHTML(html); ok {
+					wafExtended = true
+					p.HTML = html
+					log.Info().Str("url", urlstr).Str("waf", string(ch.Kind)).
+						Dur("extra_wait", ch.ExtraWait).Msg("渲染：检测到 WAF 挑战，延长等待")
+					deadline = time.After(ch.ExtraWait)
+					continue
+				}
+			}
 			if loaded {
 				return finish()
+			}
+			if wafExtended {
+				// 已经给过 WAF 额外等待：取一次最新 DOM，若仍是挑战页或已加载完就直接收尾；
+				// 避免挑战页迟迟不 complete 把任务拖到整个 navCtx 预算耗尽。
+				if html := grabOuterHTML(navCtx); html != "" {
+					p.HTML = html
+				}
+				if _, still := waf.DetectHTML(p.HTML); still {
+					return finish()
+				}
 			}
 			deadline = nil
 		case <-tick.C:
