@@ -60,6 +60,7 @@ func TestRedirectParam(t *testing.T) {
 		{"https://blog.mcxiaochen.top/go/?url=aHR0cHM6Ly93d3cudHJhdmVsbGluZ3MuY24vZ28uaHRtbA", true},
 		{"https://blog.mcxiaochen.top/go/?url=aHR0cHM6Ly93d3cudHJhdmVsbGluZ3MuY24vZ28uaHRtbA==", true},
 		{"https://blog.mcxiaochen.top/go/?url=aHR0cHM6Ly9leGFtcGxlLmNvbS8", false},
+		{"https://b.wihi.top/go.html?u=aHR0cHM6Ly93d3cudHJhdmVsbGluZ3MuY24vZ28uaHRtbA", true},
 		{"https://blog.example.com/go?next=https://example.com", false},
 	}
 	for _, c := range cases {

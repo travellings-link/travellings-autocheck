@@ -104,7 +104,7 @@ func matchURL(raw string) (string, bool) {
 	return "", false
 }
 
-var jumpParams = []string{"url", "link", "target", "to", "goto", "redirect", "jump_url"}
+var jumpParams = []string{"url", "link", "target", "to", "goto", "redirect", "jump_url", "u"}
 
 // IsDefaultGoEntry 判断命中证据显示站点用的是默认跳转页 go.html。
 //
