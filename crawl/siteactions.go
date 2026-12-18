@@ -10,4 +10,5 @@ var siteActions = map[string]siteAction{
 	"www.ecylt.top":     {script: ecyltAction, timeout: 3 * time.Second},
 	"ecylt.top":         {script: ecyltAction, timeout: 3 * time.Second},
 	"y2k.numb.tech":     {script: y2kAction, timeout: 3 * time.Second},
+	"sutdown.github.io": {script: sudownAction, timeout: 5 * time.Second},
 }

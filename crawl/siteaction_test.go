@@ -28,6 +28,10 @@ func TestSiteActionForKnownHostOnly(t *testing.T) {
 	if !ok || !strings.Contains(y2k.script, "desktop-icon") {
 		t.Fatalf("y2k 站点适配脚本未命中: ok=%v", ok)
 	}
+	sudown, ok := siteActionFor("https://sutdown.github.io/")
+	if !ok || !strings.Contains(sudown.script, "/travelling/") {
+		t.Fatalf("sutdown 站点适配脚本未命中: ok=%v", ok)
+	}
 }
 
 func TestGenericWindowOpenAction(t *testing.T) {
