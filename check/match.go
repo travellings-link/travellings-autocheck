@@ -5,12 +5,13 @@ import (
 	"strings"
 )
 
-// 域名表：travellings.cn 系 + travellings.link。host 精确等值比较（剥离 www 后），
+// 域名表：travellings.cn 系 + travellings.link + travellings.now.sh。host 精确等值比较（剥离 www 后），
 // 不做子串匹配——原实现的 "https://travellings.link" 子串会命中
 // travellings.link.evil.com 这类后缀欺骗，这里用 Hostname() 消掉。
 var allowedHosts = map[string]bool{
-	"travellings.cn":   true,
-	"travellings.link": true,
+	"travellings.cn":     true,
+	"travellings.link":   true,
+	"travellings.now.sh": true,
 }
 
 // 入口路径白名单（**不含 .html 后缀**）。
@@ -18,6 +19,7 @@ var allowedHosts = map[string]bool{
 // 线上两种写法都可用：实测 https://www.travellings.cn/go.html 返回 307 跳转，
 // 而 /go 直接返回 200。成员站挂哪个都算合法入口，所以匹配时统一剥掉 .html 再比。
 var entryPaths = map[string]bool{
+	"/":             true, // 2026-12：主站根路径也放行（部分站点徽章指向 travellings.cn/）
 	"/go":           true,
 	"/plain":        true,
 	"/coder-1024":   true,
@@ -87,8 +89,8 @@ func matchURL(raw string) (string, bool) {
 	if entryPaths[normalizePath(u.Path)] {
 		return raw, true
 	}
-	// travellings.link 原语义不要求路径
-	if host == "travellings.link" {
+	// travellings.link / travellings.now.sh 是开往的跳转域名，不要求入口路径
+	if host == "travellings.link" || host == "travellings.now.sh" {
 		return raw, true
 	}
 	return "", false

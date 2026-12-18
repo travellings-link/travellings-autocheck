@@ -14,7 +14,9 @@ func TestIsDefaultGoEntry(t *testing.T) {
 		{"https://www.travellings.cn/go", true},
 		{"https://www.travellings.cn/go/", true},
 		{"http://travellings.cn/go.html", true},
-		{"https://travellings.link", false}, // 该域不要求路径，但也没指明是 go 页
+		{"https://travellings.link", false},    // 该域不要求路径，但也没指明是 go 页
+		{"https://travellings.now.sh", false},  // 同上
+		{"https://www.travellings.cn/", false}, // 主站根路径不是默认 go 页
 
 		// 其余合法入口：都算出链合规，但不是默认页
 		{"https://www.travellings.cn/train.html", false},

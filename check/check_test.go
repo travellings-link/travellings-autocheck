@@ -19,13 +19,19 @@ func TestMatchURL(t *testing.T) {
 		{"http://www.travellings.cn/go.html", true},
 		{"https://travellings.link", true},
 		{"https://travellings.link/anything", true},
+		{"https://travellings.now.sh", true},
+		{"https://travellings.now.sh/", true},
+		{"https://travellings.now.sh/anything", true},
 		{"https://github.com/travellings-link/travellings", true},
 		{"https://github.com/Travellings-Link/Travellings/", true},
 		{"https://github.com/travellings-link/travellings.git", true},
 		// 拒绝面
-		{"https://travellings.cn/", false},                 // 无入口路径
-		{"https://travellings.cn/blog/go.html", false},     // 路径不对
-		{"https://travellings.cn.evil.com/go.html", false}, // 后缀欺骗
+		{"https://travellings.cn/", true}, // 主站根路径放行
+		{"https://www.travellings.cn/", true},
+		{"https://www.travellings.cn", true},
+		{"https://travellings.cn/blog/go.html", false},         // 路径不对
+		{"https://travellings.cn.evil.com/go.html", false},     // 后缀欺骗
+		{"https://travellings.now.sh.evil.com/go.html", false}, // 后缀欺骗
 		{"https://evil.com/?x=https://travellings.cn/go.html", false},
 		{"https://evil.com/travellings.link", false},
 		{"ftp://travellings.cn/go.html", false},
@@ -48,7 +54,8 @@ func TestRedirectParam(t *testing.T) {
 		{"https://blog.example.com/jump.php?to=%2F%2Fwww.travellings.cn%2Fgo.html", true}, // 协议相对
 		{"https://www.zihan.show/external_link_security_jump.html?jump_url=https://www.travellings.cn/go.html", true},
 		{"https://www.zihan.show/external_link_security_jump.html?jump_url=https%3A%2F%2Fwww.travellings.cn%2Fgo.html", true},
-		{"https://www.zihan.show/external_link_security_jump.html?jump_url=https://www.travellings.cn/", false}, // 根路径仍不算入口
+		{"https://www.zihan.show/external_link_security_jump.html?jump_url=https://www.travellings.cn/", true}, // 根路径已放行
+		{"https://imgurl.dao.js.cn/go.php?url=https%3A%2F%2Fwww.travellings.cn%2F", true},
 		{"https://blog.example.com/go?next=https://example.com", false},
 	}
 	for _, c := range cases {

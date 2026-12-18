@@ -22,12 +22,25 @@ func TestEntryPathRejectsUnknown(t *testing.T) {
 	bad := []string{
 		"https://www.travellings.cn/blog/go.html",
 		"https://www.travellings.cn/go.html.evil",
-		"https://travellings.cn/",
 		"https://travellings.cn.evil.com/go.html",
 	}
 	for _, u := range bad {
 		if _, ok := matchURL(u); ok {
 			t.Errorf("不应命中：%s", u)
+		}
+	}
+}
+
+// 主站根路径（含无尾斜杠、带查询参数）也算合法入口。
+func TestRootEntryAllowed(t *testing.T) {
+	for _, u := range []string{
+		"https://travellings.cn/",
+		"https://www.travellings.cn/",
+		"https://www.travellings.cn",
+		"https://www.travellings.cn/?ref=test",
+	} {
+		if _, ok := matchURL(u); !ok {
+			t.Errorf("主站根路径应命中入口：%s", u)
 		}
 	}
 }
