@@ -49,6 +49,8 @@ var apiBase = "https://api.github.com"
 const (
 	// defaultRepo：不可信结果天然归属本仓库（.github/ISSUE_TEMPLATE 就在这儿）。
 	defaultRepo = "travellings-link/travellings-autocheck"
+	// defaultSiteRepo：站长申请/变更 Issue 所在的仓库（成员收录申请开在这里）。
+	defaultSiteRepo = "travellings-link/travellings"
 
 	// 搜索分页上限：100/页 × 10 页，覆盖本仓库 open 巡查 Issue 的规模绰绰有余。
 	maxPages = 10
@@ -376,6 +378,61 @@ func loadKey(s string) (*rsa.PrivateKey, error) {
 	return k, nil
 }
 
+// SiteNotifier 在站长的申请/变更 Issue 下追加自动巡查提醒评论。
+// 凭据复用 GITHUB_APP_*（不要求 GITHUB_MAINTAINER）；目标仓库默认 travellings-link/travellings，
+// 可用 GITHUB_SITE_REPO 覆盖。未配置 App 凭据时返回 nil，调用方跳过即可。
+type SiteNotifier struct {
+	c *client
+}
+
+// NewSiteNotifierFromEnv 从环境变量构造站长 Issue 评论器；凭据不全返回 (nil, nil)。
+func NewSiteNotifierFromEnv() (*SiteNotifier, error) {
+	appID := os.Getenv("GITHUB_APP_ID")
+	key := os.Getenv("GITHUB_APP_PRIVATE_KEY")
+	inst := os.Getenv("GITHUB_APP_INSTALLATION_ID")
+	if appID == "" || key == "" || inst == "" {
+		pkglog.Debug().Msg("未配置 GITHUB_APP_*，跳过站长 Issue 回复")
+		return nil, nil
+	}
+	repo := strings.TrimSpace(os.Getenv("GITHUB_SITE_REPO"))
+	if repo == "" {
+		repo = defaultSiteRepo
+	}
+	c, err := newClient(Config{AppID: appID, PrivateKey: key, InstallationID: inst, Repo: repo})
+	if err != nil {
+		return nil, err
+	}
+	return &SiteNotifier{c: c}, nil
+}
+
+// Comment 给指定 Issue 追加一条评论。n 为 nil 时静默跳过。
+func (n *SiteNotifier) Comment(ctx context.Context, issue int, body string) error {
+	if n == nil || n.c == nil {
+		return nil
+	}
+	if issue <= 0 {
+		return fmt.Errorf("无效的站点 Issue 编号: %d", issue)
+	}
+	if strings.TrimSpace(body) == "" {
+		return errors.New("Issue 评论内容为空")
+	}
+	return n.c.post(ctx, "/repos/"+n.c.cfg.repo()+"/issues/"+strconv.Itoa(issue)+"/comments",
+		map[string]any{"body": body}, nil)
+}
+
+// Reopen 把站长 Issue 重新打开。autocheck 追加巡查提醒后调用，让 Issue
+// 回到 Open 列表并触发现有 issue-reopen.yml 的「待回应」标记；幂等。
+func (n *SiteNotifier) Reopen(ctx context.Context, issue int) error {
+	if n == nil || n.c == nil {
+		return nil
+	}
+	if issue <= 0 {
+		return fmt.Errorf("无效的站点 Issue 编号: %d", issue)
+	}
+	return n.c.patch(ctx, "/repos/"+n.c.cfg.repo()+"/issues/"+strconv.Itoa(issue),
+		map[string]any{"state": "open"}, nil)
+}
+
 // accessToken 按需自签自换 installation token；提前 5 分钟过期，避免边界上被拒。
 func (c *client) accessToken(ctx context.Context) (string, error) {
 	c.mu.Lock()
@@ -513,6 +570,10 @@ func (c *client) get(ctx context.Context, path string, out any) error {
 
 func (c *client) post(ctx context.Context, path string, body, out any) error {
 	return c.do(ctx, http.MethodPost, path, body, out)
+}
+
+func (c *client) patch(ctx context.Context, path string, body, out any) error {
+	return c.do(ctx, http.MethodPatch, path, body, out)
 }
 
 func (c *client) do(ctx context.Context, method, path string, body, out any) error {

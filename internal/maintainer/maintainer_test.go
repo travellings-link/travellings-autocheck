@@ -159,6 +159,112 @@ func TestPushCommentsExistingAndCreatesMissing(t *testing.T) {
 	}
 }
 
+// 站长 Issue 通知：复用 GITHUB_APP_*（不要求 GITHUB_MAINTAINER），默认评论到 travellings 仓库。
+func TestSiteNotifierCommentsExistingIssue(t *testing.T) {
+	pemStr := testKey(t)
+	var mu sync.Mutex
+	var gotPath, gotAuth, gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			fmt.Fprint(w, "{\"token\":\"site-token\",\"expires_at\":\"2099-01-01T00:00:00Z\"}")
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/comments"):
+			gotPath = r.URL.Path
+			gotAuth = r.Header.Get("Authorization")
+			var body struct {
+				Body string `json:"body"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			gotBody = body.Body
+			fmt.Fprint(w, "{\"id\":1}")
+		default:
+			t.Errorf("未预期的请求: %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	oldBase := apiBase
+	apiBase = srv.URL
+	defer func() { apiBase = oldBase }()
+	t.Setenv("GITHUB_APP_ID", "123")
+	t.Setenv("GITHUB_APP_PRIVATE_KEY", pemStr)
+	t.Setenv("GITHUB_APP_INSTALLATION_ID", "42")
+	t.Setenv("GITHUB_SITE_REPO", "")
+	n, err := NewSiteNotifierFromEnv()
+	if err != nil || n == nil {
+		t.Fatalf("NewSiteNotifierFromEnv: n=%v err=%v", n, err)
+	}
+	if err := n.Comment(context.Background(), 987, "巡查提醒正文"); err != nil {
+		t.Fatalf("Comment: %v", err)
+	}
+	if gotPath != "/repos/travellings-link/travellings/issues/987/comments" {
+		t.Errorf("评论应发到站长 Issue，得到路径 %q", gotPath)
+	}
+	if gotAuth != "Bearer site-token" || gotBody != "巡查提醒正文" {
+		t.Errorf("评论请求不对: auth=%q body=%q", gotAuth, gotBody)
+	}
+	if err := n.Comment(context.Background(), 0, "x"); err == nil {
+		t.Error("无效 Issue 编号应报错")
+	}
+}
+
+func TestSiteNotifierSkipsWhenNotConfigured(t *testing.T) {
+	t.Setenv("GITHUB_APP_ID", "")
+	t.Setenv("GITHUB_APP_PRIVATE_KEY", "")
+	t.Setenv("GITHUB_APP_INSTALLATION_ID", "")
+	n, err := NewSiteNotifierFromEnv()
+	if err != nil || n != nil {
+		t.Fatalf("未配置应返回 nil, nil: n=%v err=%v", n, err)
+	}
+}
+
+// autocheck 在已关闭的站长 Issue 下发出巡查提醒后，要 PATCH state=open 重新打开它。
+func TestSiteNotifierReopensIssue(t *testing.T) {
+	pemStr := testKey(t)
+	var mu sync.Mutex
+	var patchPath, patchState string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			fmt.Fprint(w, `{"token":"site-token","expires_at":"2099-01-01T00:00:00Z"}`)
+		case r.Method == http.MethodPatch && strings.HasSuffix(r.URL.Path, "/issues/987"):
+			patchPath = r.URL.Path
+			var body struct {
+				State string `json:"state"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			patchState = body.State
+			fmt.Fprint(w, `{"number":987,"state":"open"}`)
+		default:
+			t.Errorf("未预期的请求: %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	oldBase := apiBase
+	apiBase = srv.URL
+	defer func() { apiBase = oldBase }()
+	t.Setenv("GITHUB_APP_ID", "123")
+	t.Setenv("GITHUB_APP_PRIVATE_KEY", pemStr)
+	t.Setenv("GITHUB_APP_INSTALLATION_ID", "42")
+	t.Setenv("GITHUB_SITE_REPO", "")
+	n, err := NewSiteNotifierFromEnv()
+	if err != nil || n == nil {
+		t.Fatalf("NewSiteNotifierFromEnv: n=%v err=%v", n, err)
+	}
+	if err := n.Reopen(context.Background(), 987); err != nil {
+		t.Fatalf("Reopen: %v", err)
+	}
+	if patchPath != "/repos/travellings-link/travellings/issues/987" || patchState != "open" {
+		t.Fatalf("reopen 请求不对: path=%q state=%q", patchPath, patchState)
+	}
+	if err := n.Reopen(context.Background(), 0); err == nil {
+		t.Error("无效 Issue 编号应报错")
+	}
+}
+
 // 超过阈值就不再逐站开单：改为一张「系统异常」。
 //
 // 阈值存在的理由是信号质量：一轮几十条 IGNORE 说明管线坏了，逐站开单会把仓库
