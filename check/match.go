@@ -244,14 +244,6 @@ func Evaluate(p Page, st Stage) Result {
 		}
 		return Result{Verdict: Error, Evidence: p.FetchErr}
 	}
-	// WAF/挑战页：raw 阶段（无论 2xx 还是 403/429/468）升级到浏览器尝试通过 JS 挑战；
-	// 渲染后仍是挑战页则返回 ERROR + WAF 证据，不误判成 LOST。
-	if ch, ok := waf.Detect(p.Status, p.Header, p.HTML); ok {
-		if st == Raw {
-			return Result{Verdict: Error, Evidence: ch.Evidence, Escalate: true}
-		}
-		return Result{Verdict: Error, Evidence: ch.Evidence}
-	}
 	if p.Status < 200 || p.Status >= 300 {
 		// 非 2xx 一律终判，不升级到渲染。
 		//
@@ -262,10 +254,25 @@ func Evaluate(p Page, st Stage) Result {
 		//       渲染却要再花好几秒，最终仍是同一个结论。
 		//
 		// 与"未命中"区分：200 但没找到入口才是**值得**渲染的（SPA 内容在 JS 里）。
+		// WAF/挑战页：raw 阶段（无论 2xx 还是 403/429/468）升级到浏览器尝试通过 JS 挑战；
+		// 渲染后仍是挑战页则返回 ERROR + WAF 证据，不误判成 LOST。
+		if ch, ok := waf.Detect(p.Status, p.Header, p.HTML); ok {
+			if st == Raw {
+				return Result{Verdict: Error, Evidence: ch.Evidence, Escalate: true}
+			}
+			return Result{Verdict: Error, Evidence: ch.Evidence}
+		}
 		return Result{Verdict: Verdict(itoa(p.Status)), Evidence: "HTTP " + itoa(p.Status)}
 	}
 	if ev, ok := MatchTravellings(p); ok {
 		return Result{Verdict: Run, Evidence: ev}
+	}
+	// 2xx 页面正常入口优先；没有入口时才判断是否为 WAF 挑战页（避免正常页面残留挑战脚本被误标）。
+	if ch, ok := waf.Detect(p.Status, p.Header, p.HTML); ok {
+		if st == Raw {
+			return Result{Verdict: Error, Evidence: ch.Evidence, Escalate: true}
+		}
+		return Result{Verdict: Error, Evidence: ch.Evidence}
 	}
 	if st == Raw {
 		// 初筛未命中 ≠ LOST：SPA 站内容在 JS 里，必须升级（khbit/官网案例教训）。

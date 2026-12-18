@@ -72,7 +72,7 @@ func Detect(status int, header http.Header, body string) (Challenge, bool) {
 func DetectHTML(html string) (Challenge, bool) {
 	// _guard 挑战桩页面通常只有一个 script 标签；正常页面加载完成后即使还带该 script，
 	// 也不再按挑战页处理。
-	if len(html) < 2000 && strings.Contains(strings.ToLower(html), "/_guard/auto.js") {
+	if strings.Contains(strings.ToLower(html), "/_guard/auto.js") {
 		return Challenge{Kind: KindGuard, Evidence: "WAF challenge: _guard", ExtraWait: 20 * time.Second}, true
 	}
 	return Detect(0, nil, html)
