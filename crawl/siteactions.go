@@ -7,4 +7,6 @@ import "time"
 var siteActions = map[string]siteAction{
 	"blog.awaae001.top": {script: awaaeMenuAction, timeout: 3 * time.Second},
 	"blog.dao.js.cn":    {script: daoDetailsAction, timeout: 20 * time.Second},
+	"www.ecylt.top":     {script: ecyltAction, timeout: 3 * time.Second},
+	"ecylt.top":         {script: ecyltAction, timeout: 3 * time.Second},
 }

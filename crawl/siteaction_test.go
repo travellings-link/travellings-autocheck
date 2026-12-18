@@ -20,6 +20,10 @@ func TestSiteActionForKnownHostOnly(t *testing.T) {
 	if _, ok := siteActionFor("https://example.com/"); ok {
 		t.Fatal("未配置的站点不应执行交互适配")
 	}
+	ecylt, ok := siteActionFor("https://www.ecylt.top/")
+	if !ok || !strings.Contains(ecylt.script, "travellings") {
+		t.Fatalf("ecylt 站点适配脚本未命中: ok=%v", ok)
+	}
 }
 
 func TestGenericWindowOpenAction(t *testing.T) {
