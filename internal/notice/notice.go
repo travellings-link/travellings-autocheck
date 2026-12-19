@@ -27,9 +27,10 @@ import (
 )
 
 const (
-	DefaultFrom    = "noreply@travellings.cn"
-	ContactAddress = "contact@travellings.cn"
-	ruleText       = "根据开往的加入规则，网站连续 3 次未通过自动巡查后将暂停跳转，直至问题修复；若连续 20 次未通过且期间未联系我们或完成整改，站点可能被删除。本次通知同时作为警告与限期整改通知。"
+	DefaultFrom      = "noreply@travellings.cn"
+	ContactAddress   = "contact@travellings.cn"
+	feedbackIssueURL = "https://github.com/travellings-link/travellings/issues"
+	ruleText         = "按照开往的加入规则，网站连续 3 次未通过自动巡查后会暂停跳转，直到问题修复；如果连续 20 次未通过、期间也没有联系我们或完成整改，站点可能会被删除。先别着急，可以对照下面的建议检查一下，通常很快就能定位问题。"
 )
 
 var pkglog = zerolog.Nop()
@@ -193,7 +194,7 @@ func BuildEmail(n Notice) Message {
 		linkText = "（未填写站点链接）"
 	}
 	rule := ruleText
-	contact := fmt.Sprintf("修复后可通过 %s 联系我们反馈，或等待下一轮自动巡查。", ContactAddress)
+	contact := fmt.Sprintf("如果这是误报，或者你已经修复了问题，欢迎通过 %s 或 GitHub Issue（%s）告诉我们；也可以等待下一轮自动巡查。", ContactAddress, feedbackIssueURL)
 
 	var text strings.Builder
 	text.WriteString(greeting + "\n\n")
@@ -226,7 +227,7 @@ func BuildEmail(n Notice) Message {
 		fmt.Fprintf(&h, "<li style=\"margin:0 0 6px;\">%s</li>\n", esc(tip))
 	}
 	h.WriteString("</ul>\n")
-	fmt.Fprintf(&h, "<p style=\"margin:0 0 18px;\">修复后可通过 <a href=\"mailto:%s\" style=\"color:#1677ff;\">%s</a> 联系我们反馈，或等待下一轮自动巡查。</p>\n", ContactAddress, ContactAddress)
+	fmt.Fprintf(&h, "<p style=\"margin:0 0 18px;\">如果这是误报，或者你已经修复了问题，欢迎通过 <a href=\"mailto:%s\" style=\"color:#1677ff;\">%s</a> 或 <a href=\"%s\" style=\"color:#1677ff;\">GitHub Issue</a> 告诉我们；也可以等待下一轮自动巡查。</p>\n", ContactAddress, ContactAddress, feedbackIssueURL)
 	h.WriteString("<p style=\"margin:24px 0 0;color:#666;\">开往维护组</p>\n")
 	h.WriteString("<p style=\"margin:4px 0 0;color:#999;font-size:12px;\">本邮件由系统自动发送，请勿直接回复。</p>\n")
 	h.WriteString("</div>\n</div>\n</body>\n</html>\n")
@@ -278,7 +279,7 @@ func IssueComment(n Notice) string {
 	for _, tip := range tips {
 		b.WriteString("- " + tip + "\n")
 	}
-	b.WriteString("\n修复后请直接在本 Issue 下回复，或发送邮件至 " + ContactAddress + "，也可以等待下一轮自动巡查。\n\n")
+	b.WriteString("\n如果这是误报，或者你已经修复了问题，欢迎直接在本 Issue 下回复，或发送邮件至 " + ContactAddress + "；也可以等待下一轮自动巡查。\n\n")
 	b.WriteString("开往维护组\n由自动巡查系统发布。\n")
 	return b.String()
 }

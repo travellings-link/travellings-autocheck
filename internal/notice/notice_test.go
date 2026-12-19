@@ -191,7 +191,7 @@ func TestIssueCommentDynamicAndActionable(t *testing.T) {
 		"在本 Issue 下回复",
 		ContactAddress,
 		"原始巡查记录：\n\n    no entry after render\n    second <line>",
-		"本次通知同时作为警告与限期整改通知",
+		"如果这是误报",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("Issue 评论缺 %q:\n%s", want, body)
@@ -199,5 +199,20 @@ func TestIssueCommentDynamicAndActionable(t *testing.T) {
 	}
 	if strings.Contains(body, "本邮件") || strings.Contains(body, "请勿直接回复") {
 		t.Errorf("Issue 评论不应出现邮件措辞:\n%s", body)
+	}
+}
+
+func TestBuildEmailFeedbackChannelsAndFriendlyRule(t *testing.T) {
+	msg := BuildEmail(baseNotice())
+	for _, want := range []string{"如果这是误报", ContactAddress, feedbackIssueURL} {
+		if !strings.Contains(msg.Text, want) || !strings.Contains(msg.HTML, want) {
+			t.Errorf("邮件应包含误报反馈渠道 %q", want)
+		}
+	}
+	if strings.Contains(msg.Text, "警告") || strings.Contains(msg.Text, "限期整改") || strings.Contains(msg.HTML, "警告") || strings.Contains(msg.HTML, "限期整改") {
+		t.Error("邮件措辞不应再使用警告/限期整改通知")
+	}
+	if !strings.Contains(msg.Text, "先别着急") {
+		t.Error("规则说明应保持平易近人的语气")
 	}
 }
