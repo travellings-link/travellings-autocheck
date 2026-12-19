@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"travellings-bot-go/crawl"
 
@@ -15,8 +16,9 @@ func FetchSitesFromAPI(ctx context.Context) ([]Site, error) {
 	var body struct {
 		Success bool `json:"success"`
 		Data    []struct {
-			ID  int    `json:"id"`
-			URL string `json:"url"`
+			ID     int    `json:"id"`
+			URL    string `json:"url"`
+			Status string `json:"status"`
 		} `json:"data"`
 	}
 	err := requests.
@@ -33,6 +35,9 @@ func FetchSitesFromAPI(ctx context.Context) ([]Site, error) {
 	}
 	sites := make([]Site, 0, len(body.Data))
 	for _, d := range body.Data {
+		if strings.EqualFold(strings.TrimSpace(d.Status), "WAIT") {
+			continue
+		}
 		sites = append(sites, Site{ID: d.ID, URL: d.URL})
 	}
 	return sites, nil

@@ -46,14 +46,14 @@ type Web struct {
 func (Web) TableName() string { return "webs" }
 
 // ListSites 取待巡清单：按 30 天豁免过滤（线上口径契约）。
-// status 不过滤（全量入队），对齐原项目 axios 阶段取数语义。
+// WAIT 是人工挂起态，直接跳过巡查，不进入派发清单。
 func ListSites(db *gorm.DB, now time.Time) ([]Web, error) {
 	cutoff := now.Add(-30 * 24 * time.Hour)
 	var ws []Web
 	err := db.Where(
 		"lastManualCheck IS NULL OR lastManualCheck < ?",
 		cutoff,
-	).Find(&ws).Error
+	).Where("status IS NULL OR status <> ?", statusWait).Find(&ws).Error
 	return ws, err
 }
 
@@ -110,17 +110,19 @@ type NotifyTarget struct {
 }
 
 // refailNext 计算 webs.refail（连续自动巡查失败次数）的新值。
-// 口径：判 RUN 归零；判 IGNORE、或站点原本就是 WAIT（人工挂起，不该被机器记成失败）
-// 保持原值；其余状态一律 +1——与失败理由是否和上轮相同无关。
+// 口径：原状态 WAIT（人工挂起）永远保持原值，哪怕新判定是 RUN；
+// 否则判 RUN 归零，判 IGNORE 保持原值，其余状态一律 +1。
 // changed=false 表示这一次不该动这一列。
 //
 // 判定必须用**旧状态**，所以调用方先读旧值再调这里：GORM 用 map 拼 UPDATE，
 // 列顺序随机，SQL 里再引用 status 有可能读到同一语句刚赋进去的新值。
 func refailNext(oldStatus, newStatus string) (any, bool) {
 	switch {
+	case oldStatus == statusWait:
+		return nil, false
 	case newStatus == statusRun:
 		return 0, true
-	case newStatus == statusIgnore, oldStatus == statusWait:
+	case newStatus == statusIgnore:
 		return nil, false
 	default:
 		return gorm.Expr("refail + 1"), true
@@ -135,8 +137,8 @@ func refailNext(oldStatus, newStatus string) (any, bool) {
 // 随机巡查的 tag=go 筛选就会永远漏掉它。所以只做「追加 go」，不覆盖、不删除
 // 任何既有标签。
 //
-// WAIT 不变量写进 SQL——status='WAIT' 且新值<>RUN 时保持 WAIT
-// （原 sqlModel.ts 的 beforeUpdate 语义）。单事务，幂等（按 id 覆盖）。
+// WAIT 不变量：旧状态已是 WAIT 的站点整行跳过自动更新，连 failedReason/tag/lastManualCheck 都不动；
+// SQL 里再保留一层 status='WAIT' 永远不改的保护。
 func WriteVerdicts(db *gorm.DB, updates []VerdictUpdate) ([]NotifyTarget, error) {
 	if len(updates) == 0 {
 		return nil, nil
@@ -162,16 +164,20 @@ func WriteVerdicts(db *gorm.DB, updates []VerdictUpdate) ([]NotifyTarget, error)
 		// 都不算「这一次失败」，不能拿历史碰巧是 3 的倍数重发通知。
 		failNodes := make(map[int]string)
 		for _, u := range updates {
+			old, ok := oldByID[u.SiteID]
+			if ok && old.Status == statusWait {
+				continue
+			}
 			cols := map[string]interface{}{
 				"status": gorm.Expr(
-					"CASE WHEN status = 'WAIT' AND ? <> 'RUN' THEN 'WAIT' ELSE ? END",
-					u.Status, u.Status),
+					"CASE WHEN status = 'WAIT' THEN 'WAIT' ELSE ? END",
+					u.Status),
 				"failedReason":    nullableReason(u.Reason),
 				"lastManualCheck": nil,
 			}
 
 			// 查不到站点不算错误：可能刚被上游删除，写回本就会影响 0 行。
-			if old, ok := oldByID[u.SiteID]; ok {
+			if ok {
 				if next, changed := refailNext(old.Status, u.Status); changed {
 					cols["refail"] = next
 				}
