@@ -46,7 +46,7 @@ func TestFinalizeWritesAndSkipsIgnored(t *testing.T) {
 	vs := []pipeline.Verdict{
 		{SiteID: 1, Status: check.Run},
 		{SiteID: 2, Status: check.Lost, Evidence: "no entry"},
-		{SiteID: 3, Status: check.Run}, // 人工 WAIT 站，本轮判 RUN → 应写 RUN
+		{SiteID: 3, Status: check.Run}, // 人工 WAIT 站，本轮判 RUN → 仍保持 WAIT
 		{SiteID: 4, Status: check.Error, InfraErr: "cdp down"},
 	}
 	written, _, err := Finalize(d, vs, 50)
@@ -62,8 +62,8 @@ func TestFinalizeWritesAndSkipsIgnored(t *testing.T) {
 	if st1 != "RUN" {
 		t.Errorf("id1 应写 RUN, got %s", st1)
 	}
-	if st3 != "RUN" {
-		t.Errorf("id3 WAIT→RUN 允许写, got %s", st3)
+	if st3 != "WAIT" {
+		t.Errorf("id3 WAIT→RUN 仍应保持 WAIT, got %s", st3)
 	}
 }
 
