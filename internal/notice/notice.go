@@ -30,7 +30,10 @@ const (
 	DefaultFrom      = "noreply@travellings.cn"
 	ContactAddress   = "contact@travellings.cn"
 	feedbackIssueURL = "https://github.com/travellings-link/travellings/issues"
-	ruleText         = "按照开往的加入规则，网站连续 3 次未通过自动巡查后会暂停跳转，直到问题修复；如果连续 20 次未通过、期间也没有联系我们或完成整改，站点可能会被删除。先别着急，可以对照下面的建议检查一下，通常很快就能定位问题。"
+	// changeIssueURL 是「申请变更信息」表单（travellings 仓 .github/ISSUE_TEMPLATE/update.yml）。
+	changeIssueURL  = "https://github.com/travellings-link/travellings/issues/new"
+	unsubscribeText = "在「新联系方式」中选择「只通过 Issue 回复」，之后的提醒会改为发在 GitHub Issue 中；如果只是想换一个收件邮箱，在「新邮箱」中填写新地址即可。变更在维护组审核后生效。"
+	ruleText        = "按照开往的加入规则，网站连续 3 次未通过自动巡查后会暂停跳转，直到问题修复；如果连续 20 次未通过、期间也没有联系我们或完成整改，站点可能会被删除。先别着急，可以对照下面的建议检查一下，通常很快就能定位问题。"
 )
 
 var pkglog = zerolog.Nop()
@@ -44,6 +47,7 @@ type Notice struct {
 	Name   string
 	Link   string
 	Email  string
+	Issue  int // webs.issue：站长登记的 Issue 编号，0 表示未留
 	Refail int
 	Status string
 	Reason string
@@ -78,6 +82,26 @@ func safeURL(raw string) string {
 		return ""
 	}
 	return u.String()
+}
+
+// changeRequestURL 生成预填好的「申请变更信息」链接，字段 key 对应 update.yml 的 id。
+// 取不到的值不带：站长自己补，链接照样能用。
+func changeRequestURL(n Notice) string {
+	q := url.Values{}
+	q.Set("template", "update.yml")
+	if name := cleanOneLine(n.Name); name != "" {
+		q.Set("title", "申请变更："+name)
+	}
+	if u := safeURL(cleanOneLine(n.Link)); u != "" {
+		q.Set("oldwebsite", u)
+	}
+	if n.SiteID > 0 {
+		q.Set("siteid", strconv.Itoa(n.SiteID))
+	}
+	if n.Issue > 0 {
+		q.Set("oldissue", "#"+strconv.Itoa(n.Issue))
+	}
+	return changeIssueURL + "?" + q.Encode()
 }
 
 // failureInfo 按实际判定与错误证据给出站长看得懂的说明和排查方向。
@@ -195,6 +219,7 @@ func BuildEmail(n Notice) Message {
 	}
 	rule := ruleText
 	contact := fmt.Sprintf("如果这是误报，或者你已经修复了问题，欢迎通过 %s 或 GitHub Issue（%s）告诉我们；也可以等待下一轮自动巡查。", ContactAddress, feedbackIssueURL)
+	changeURL := changeRequestURL(n)
 
 	var text strings.Builder
 	text.WriteString(greeting + "\n\n")
@@ -205,7 +230,9 @@ func BuildEmail(n Notice) Message {
 	for i, tip := range tips {
 		fmt.Fprintf(&text, "%d. %s\n", i+1, tip)
 	}
-	text.WriteString("\n" + contact + "\n\n开往维护组\n本邮件由系统自动发送，请勿直接回复。\n")
+	text.WriteString("\n" + contact + "\n\n")
+	text.WriteString("不想再通过邮件接收巡查提醒？可以提交一份「申请变更信息」：\n" + changeURL + "\n" + unsubscribeText + "\n")
+	text.WriteString("\n开往维护组\n本邮件由系统自动发送，请勿直接回复。\n")
 
 	esc := html.EscapeString
 	var h strings.Builder
@@ -228,6 +255,7 @@ func BuildEmail(n Notice) Message {
 	}
 	h.WriteString("</ul>\n")
 	fmt.Fprintf(&h, "<p style=\"margin:0 0 18px;\">如果这是误报，或者你已经修复了问题，欢迎通过 <a href=\"mailto:%s\" style=\"color:#1677ff;\">%s</a> 或 <a href=\"%s\" style=\"color:#1677ff;\">GitHub Issue</a> 告诉我们；也可以等待下一轮自动巡查。</p>\n", ContactAddress, ContactAddress, feedbackIssueURL)
+	fmt.Fprintf(&h, "<p style=\"margin:0 0 18px;\">不想再通过邮件接收巡查提醒？可以提交一份 <a href=\"%s\" style=\"color:#1677ff;\">申请变更信息</a>，%s</p>\n", esc(changeURL), esc(unsubscribeText))
 	h.WriteString("<p style=\"margin:24px 0 0;color:#666;\">开往维护组</p>\n")
 	h.WriteString("<p style=\"margin:4px 0 0;color:#999;font-size:12px;\">本邮件由系统自动发送，请勿直接回复。</p>\n")
 	h.WriteString("</div>\n</div>\n</body>\n</html>\n")

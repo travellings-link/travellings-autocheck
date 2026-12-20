@@ -2,6 +2,8 @@ package notice
 
 import (
 	"context"
+	"html"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -214,5 +216,52 @@ func TestBuildEmailFeedbackChannelsAndFriendlyRule(t *testing.T) {
 	}
 	if !strings.Contains(msg.Text, "先别着急") {
 		t.Error("规则说明应保持平易近人的语气")
+	}
+}
+
+// 邮件要告诉站长怎么不再收邮件：预填「申请变更信息」表单，取不到的字段不带。
+func TestBuildEmailUnsubscribeGuide(t *testing.T) {
+	n := baseNotice()
+	n.Name = "A&B 博客"
+	n.Issue = 2221
+	msg := BuildEmail(n)
+	for _, want := range []string{"不想再通过邮件接收巡查提醒", "只通过 Issue 回复", "维护组审核后生效"} {
+		if !strings.Contains(msg.Text, want) || !strings.Contains(msg.HTML, want) {
+			t.Errorf("邮件两版都应包含 %q", want)
+		}
+	}
+
+	raw := changeRequestURL(n)
+	if !strings.Contains(msg.Text, raw) {
+		t.Errorf("纯文本应给出完整链接 %s", raw)
+	}
+	if !strings.Contains(msg.HTML, html.EscapeString(raw)) {
+		t.Error("HTML 中链接应做转义")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	want := map[string]string{
+		"template": "update.yml", "title": "申请变更：A&B 博客",
+		"oldwebsite": "https://example.com", "siteid": "42", "oldissue": "#2221",
+	}
+	for k, v := range want {
+		if q.Get(k) != v {
+			t.Errorf("参数 %s = %q, want %q", k, q.Get(k), v)
+		}
+	}
+
+	// 没留 Issue、ID 缺失、网址非法：对应参数不带，链接仍可用。
+	n.Issue, n.SiteID, n.Link = 0, 0, "javascript:alert(1)"
+	q2, _ := url.ParseQuery(strings.SplitN(changeRequestURL(n), "?", 2)[1])
+	for _, k := range []string{"oldissue", "siteid", "oldwebsite"} {
+		if q2.Has(k) {
+			t.Errorf("取不到值时不应带 %s：%q", k, q2.Get(k))
+		}
+	}
+	if q2.Get("template") != "update.yml" {
+		t.Error("缺字段时仍应指向变更表单")
 	}
 }

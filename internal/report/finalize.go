@@ -102,7 +102,7 @@ func notifySites(targets []db.NotifyTarget) {
 	}
 	for _, t := range targets {
 		n := notice.Notice{
-			SiteID: t.SiteID, Name: t.Name, Link: t.Link, Email: t.Email,
+			SiteID: t.SiteID, Name: t.Name, Link: t.Link, Email: t.Email, Issue: t.Issue,
 			Refail: t.Refail, Status: t.Status, Reason: t.Reason, Node: t.Node,
 		}
 		if emailOn && strings.TrimSpace(t.Email) != "" {
