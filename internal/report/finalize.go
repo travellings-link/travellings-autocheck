@@ -128,6 +128,13 @@ func notifySites(targets []db.NotifyTarget) {
 				} else {
 					pkglog.Info().Int("site_id", t.SiteID).Int("issue", t.Issue).Msg("站长 Issue 已重新打开")
 				}
+				// 标出这是巡查提醒触发的 reopen，与站长回复/变更申请等手动 reopen 区分；
+				// 失败只记日志，不影响已发出的评论。
+				if err := commenter.AddLabel(context.Background(), t.Issue, maintainer.PatrolAlertLabel); err != nil {
+					pkglog.Error().Err(err).Int("site_id", t.SiteID).Int("issue", t.Issue).Msg("站长 Issue 打标签失败")
+				} else {
+					pkglog.Info().Int("site_id", t.SiteID).Int("issue", t.Issue).Str("label", maintainer.PatrolAlertLabel).Msg("站长 Issue 已打标签")
+				}
 			}
 		}
 	}

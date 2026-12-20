@@ -265,6 +265,59 @@ func TestSiteNotifierReopensIssue(t *testing.T) {
 	}
 }
 
+// 巡查提醒 reopen 后要追加「巡查异常」标签：走 POST /labels（追加，不覆盖已有标签）。
+func TestSiteNotifierAddsPatrolLabel(t *testing.T) {
+	pemStr := testKey(t)
+	var mu sync.Mutex
+	var gotMethod, gotPath string
+	var gotLabels []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			fmt.Fprint(w, `{"token":"site-token","expires_at":"2099-01-01T00:00:00Z"}`)
+		case strings.HasSuffix(r.URL.Path, "/issues/987/labels"):
+			gotMethod, gotPath = r.Method, r.URL.Path
+			var body struct {
+				Labels []string `json:"labels"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			gotLabels = body.Labels
+			fmt.Fprint(w, `[{"name":"巡查异常"}]`)
+		default:
+			t.Errorf("未预期的请求: %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	oldBase := apiBase
+	apiBase = srv.URL
+	defer func() { apiBase = oldBase }()
+	t.Setenv("GITHUB_APP_ID", "123")
+	t.Setenv("GITHUB_APP_PRIVATE_KEY", pemStr)
+	t.Setenv("GITHUB_APP_INSTALLATION_ID", "42")
+	t.Setenv("GITHUB_SITE_REPO", "")
+	n, err := NewSiteNotifierFromEnv()
+	if err != nil || n == nil {
+		t.Fatalf("NewSiteNotifierFromEnv: n=%v err=%v", n, err)
+	}
+	if err := n.AddLabel(context.Background(), 987, PatrolAlertLabel); err != nil {
+		t.Fatalf("AddLabel: %v", err)
+	}
+	if gotMethod != http.MethodPost || gotPath != "/repos/travellings-link/travellings/issues/987/labels" {
+		t.Fatalf("应 POST 追加标签，实际 %s %s", gotMethod, gotPath)
+	}
+	if len(gotLabels) != 1 || gotLabels[0] != "巡查异常" {
+		t.Fatalf("标签不对: %v", gotLabels)
+	}
+	if err := n.AddLabel(context.Background(), 0, PatrolAlertLabel); err == nil {
+		t.Error("无效 Issue 编号应报错")
+	}
+	if err := n.AddLabel(context.Background(), 987, " "); err == nil {
+		t.Error("空标签应报错")
+	}
+}
+
 // 超过阈值就不再逐站开单：改为一张「系统异常」。
 //
 // 阈值存在的理由是信号质量：一轮几十条 IGNORE 说明管线坏了，逐站开单会把仓库

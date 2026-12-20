@@ -433,6 +433,25 @@ func (n *SiteNotifier) Reopen(ctx context.Context, issue int) error {
 		map[string]any{"state": "open"}, nil)
 }
 
+// PatrolAlertLabel 是 autocheck 发出巡查提醒时给站长 Issue 追加的标签（travellings 仓已有）。
+const PatrolAlertLabel = "巡查异常"
+
+// AddLabel 给站长 Issue 追加一个标签。POST /labels 是追加语义，不会覆盖已有标签；
+// 已带该标签时 GitHub 原样返回，天然幂等。
+func (n *SiteNotifier) AddLabel(ctx context.Context, issue int, label string) error {
+	if n == nil || n.c == nil {
+		return nil
+	}
+	if issue <= 0 {
+		return fmt.Errorf("无效的站点 Issue 编号: %d", issue)
+	}
+	if strings.TrimSpace(label) == "" {
+		return errors.New("标签为空")
+	}
+	return n.c.post(ctx, "/repos/"+n.c.cfg.repo()+"/issues/"+strconv.Itoa(issue)+"/labels",
+		map[string]any{"labels": []string{label}}, nil)
+}
+
 // accessToken 按需自签自换 installation token；提前 5 分钟过期，避免边界上被拒。
 func (c *client) accessToken(ctx context.Context) (string, error) {
 	c.mu.Lock()
