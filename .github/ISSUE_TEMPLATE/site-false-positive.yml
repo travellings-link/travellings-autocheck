@@ -7,6 +7,7 @@ body:
     attributes:
       value: |
         谢谢反馈。只填你手上有的信息即可，不需要跑巡查工具、也不需要贴日志。
+        从巡查提醒邮件里的链接进来时，站点、判定和巡查记录已经自动填好，只需要补充「实际情况」。
         请确认页面上确实有指向 `https://www.travellings.cn/go.html` 的开往入口链接。
 
   - type: input
@@ -18,21 +19,42 @@ body:
     validations:
       required: true
 
-  - type: dropdown
+  - type: input
+    id: siteid
+    attributes:
+      label: 网站 ID（选填）
+      description: 可以在 [开往成员列表](https://list.travellings.cn/) 中找到
+      placeholder: "例如 123"
+    validations:
+      required: false
+
+  # 用 input 而不是 dropdown：预填时可以原样写入 LOST / TIMEOUT / 403 等判定，
+  # 不用逐字匹配下拉选项文本，状态码也不会落到「其他」里丢失信息。
+  - type: input
     id: reported
     attributes:
       label: 被报成了什么
-      description: 你在状态页上看到的判定；不确定就选「不确定」
-      options:
-        - 不确定
-        - LOST（找不到开往入口）
-        - TIMEOUT（超时）
-        - ERROR（证书 / 连接错误）
-        - HTTP 状态码（如 403）
-        - WAIT（人工手动暂停）
-        - RUN（正常）
+      description: 巡查给出的判定，例如 LOST（找不到入口）、TIMEOUT（超时）、ERROR（证书/连接错误）、403 等状态码；不确定就写「不确定」
+      placeholder: 例如 TIMEOUT
     validations:
       required: true
+
+  - type: input
+    id: node
+    attributes:
+      label: 巡查节点（选填）
+      description: 提醒邮件里写明的巡查节点，例如「香港初七云」
+    validations:
+      required: false
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 原始巡查记录（选填）
+      description: 提醒邮件里的「原始巡查记录」，原样保留即可
+      render: text
+    validations:
+      required: false
 
   - type: textarea
     id: expected

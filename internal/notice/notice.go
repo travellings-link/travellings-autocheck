@@ -27,9 +27,13 @@ import (
 )
 
 const (
-	DefaultFrom      = "noreply@travellings.cn"
-	ContactAddress   = "contact@travellings.cn"
-	feedbackIssueURL = "https://github.com/travellings-link/travellings/issues"
+	DefaultFrom    = "noreply@travellings.cn"
+	ContactAddress = "contact@travellings.cn"
+	// falsePositiveIssueURL 是本仓的误报反馈表单（.github/ISSUE_TEMPLATE/site-false-positive.yml）。
+	falsePositiveIssueURL = "https://github.com/travellings-link/travellings-autocheck/issues/new"
+	// 原始巡查记录进 URL 前截断：浏览器与 GitHub 对 URL 长度有上限，过长链接会直接打不开。
+	// 300 字全是中文时编码后约 2.7K，加上其余参数仍在 4K 内。
+	maxEvidenceRunes = 300
 	// changeIssueURL 是「申请变更信息」表单（travellings 仓 .github/ISSUE_TEMPLATE/update.yml）。
 	changeIssueURL  = "https://github.com/travellings-link/travellings/issues/new"
 	unsubscribeText = "在「新联系方式」中选择「只通过 Issue 回复」，之后的提醒会改为发在 GitHub Issue 中；如果只是想换一个收件邮箱，在「新邮箱」中填写新地址即可。变更在维护组审核后生效。"
@@ -102,6 +106,37 @@ func changeRequestURL(n Notice) string {
 		q.Set("oldissue", "#"+strconv.Itoa(n.Issue))
 	}
 	return changeIssueURL + "?" + q.Encode()
+}
+
+// falsePositiveURL 生成预填好的误报反馈链接，字段 key 对应 site-false-positive.yml 的 id。
+// 只预填巡查给出的事实；「实际情况」必须由站长自己写，不替他填。
+func falsePositiveURL(n Notice) string {
+	q := url.Values{}
+	q.Set("template", "site-false-positive.yml")
+	title := "[误报] "
+	if name := cleanOneLine(n.Name); name != "" {
+		title += name
+	}
+	q.Set("title", title)
+	if u := safeURL(cleanOneLine(n.Link)); u != "" {
+		q.Set("site", u)
+	}
+	if n.SiteID > 0 {
+		q.Set("siteid", strconv.Itoa(n.SiteID))
+	}
+	if st := cleanOneLine(n.Status); st != "" {
+		q.Set("reported", st)
+	}
+	if node := cleanOneLine(n.Node); node != "" {
+		q.Set("node", node)
+	}
+	if ev := strings.TrimSpace(n.Reason); ev != "" {
+		if r := []rune(ev); len(r) > maxEvidenceRunes {
+			ev = string(r[:maxEvidenceRunes]) + "…（已截断）"
+		}
+		q.Set("evidence", ev)
+	}
+	return falsePositiveIssueURL + "?" + q.Encode()
 }
 
 // failureInfo 按实际判定与错误证据给出站长看得懂的说明和排查方向。
@@ -218,7 +253,8 @@ func BuildEmail(n Notice) Message {
 		linkText = "（未填写站点链接）"
 	}
 	rule := ruleText
-	contact := fmt.Sprintf("如果这是误报，或者你已经修复了问题，欢迎通过 %s 或 GitHub Issue（%s）告诉我们；也可以等待下一轮自动巡查。", ContactAddress, feedbackIssueURL)
+	fpURL := falsePositiveURL(n)
+	contact := fmt.Sprintf("如果这是误报，欢迎提交误报反馈：\n%s\n如果你已经修复了问题，也可以发邮件至 %s 告诉我们，或等待下一轮自动巡查。", fpURL, ContactAddress)
 	changeURL := changeRequestURL(n)
 
 	var text strings.Builder
@@ -254,7 +290,7 @@ func BuildEmail(n Notice) Message {
 		fmt.Fprintf(&h, "<li style=\"margin:0 0 6px;\">%s</li>\n", esc(tip))
 	}
 	h.WriteString("</ul>\n")
-	fmt.Fprintf(&h, "<p style=\"margin:0 0 18px;\">如果这是误报，或者你已经修复了问题，欢迎通过 <a href=\"mailto:%s\" style=\"color:#1677ff;\">%s</a> 或 <a href=\"%s\" style=\"color:#1677ff;\">GitHub Issue</a> 告诉我们；也可以等待下一轮自动巡查。</p>\n", ContactAddress, ContactAddress, feedbackIssueURL)
+	fmt.Fprintf(&h, "<p style=\"margin:0 0 18px;\">如果这是误报，欢迎 <a href=\"%s\" style=\"color:#1677ff;\">提交误报反馈</a>；如果你已经修复了问题，也可以发邮件至 <a href=\"mailto:%s\" style=\"color:#1677ff;\">%s</a> 告诉我们，或等待下一轮自动巡查。</p>\n", esc(fpURL), ContactAddress, ContactAddress)
 	fmt.Fprintf(&h, "<p style=\"margin:0 0 18px;\">不想再通过邮件接收巡查提醒？可以提交一份 <a href=\"%s\" style=\"color:#1677ff;\">申请变更信息</a>，%s</p>\n", esc(changeURL), esc(unsubscribeText))
 	h.WriteString("<p style=\"margin:24px 0 0;color:#666;\">开往维护组</p>\n")
 	h.WriteString("<p style=\"margin:4px 0 0;color:#999;font-size:12px;\">本邮件由系统自动发送，请勿直接回复。</p>\n")

@@ -206,7 +206,7 @@ func TestIssueCommentDynamicAndActionable(t *testing.T) {
 
 func TestBuildEmailFeedbackChannelsAndFriendlyRule(t *testing.T) {
 	msg := BuildEmail(baseNotice())
-	for _, want := range []string{"如果这是误报", ContactAddress, feedbackIssueURL} {
+	for _, want := range []string{"如果这是误报", ContactAddress, falsePositiveIssueURL} {
 		if !strings.Contains(msg.Text, want) || !strings.Contains(msg.HTML, want) {
 			t.Errorf("邮件应包含误报反馈渠道 %q", want)
 		}
@@ -264,4 +264,61 @@ func TestBuildEmailUnsubscribeGuide(t *testing.T) {
 	if q2.Get("template") != "update.yml" {
 		t.Error("缺字段时仍应指向变更表单")
 	}
+}
+
+// 误报链接只预填巡查给出的事实，「实际情况」留给站长自己写；超长记录截断防止链接打不开。
+func TestBuildEmailFalsePositiveLink(t *testing.T) {
+	n := baseNotice()
+	n.Status = "TIMEOUT"
+	n.Reason = "nav timeout: <page never reached load>"
+	msg := BuildEmail(n)
+	raw := falsePositiveURL(n)
+	if !strings.Contains(msg.Text, raw) {
+		t.Errorf("纯文本应给出完整误报链接 %s", raw)
+	}
+	if !strings.Contains(msg.HTML, html.EscapeString(raw)) || !strings.Contains(msg.HTML, "提交误报反馈") {
+		t.Error("HTML 应给出转义后的误报链接")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Host != "github.com" || u.Path != "/travellings-link/travellings-autocheck/issues/new" {
+		t.Errorf("误报链接应指向 autocheck 仓的新建 Issue：%s", raw)
+	}
+	q := u.Query()
+	for k, v := range map[string]string{
+		"template": "site-false-positive.yml", "title": "[误报] 张三博客", "site": "https://example.com",
+		"siteid": "42", "reported": "TIMEOUT", "node": "香港初七云", "evidence": "nav timeout: <page never reached load>",
+	} {
+		if q.Get(k) != v {
+			t.Errorf("参数 %s = %q, want %q", k, q.Get(k), v)
+		}
+	}
+	if q.Has("expected") {
+		t.Error("「实际情况」必须由站长填写，不应预填")
+	}
+
+	n.Reason = strings.Repeat("错", maxEvidenceRunes+50)
+	ev := mustQuery(t, falsePositiveURL(n)).Get("evidence")
+	if r := []rune(ev); len(r) > maxEvidenceRunes+10 || !strings.HasSuffix(ev, "（已截断）") {
+		t.Errorf("超长巡查记录应截断，实际 %d 字", len(r))
+	}
+
+	n.SiteID, n.Link, n.Node, n.Reason = 0, "javascript:alert(1)", "", ""
+	q2 := mustQuery(t, falsePositiveURL(n))
+	for _, k := range []string{"siteid", "site", "node", "evidence"} {
+		if q2.Has(k) {
+			t.Errorf("取不到值时不应带 %s：%q", k, q2.Get(k))
+		}
+	}
+}
+
+func mustQuery(t *testing.T, raw string) url.Values {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.Query()
 }
