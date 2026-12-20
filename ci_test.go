@@ -120,3 +120,41 @@ func TestCIItemFromPerf(t *testing.T) {
 		t.Fatalf("未采集性能时形状必须不变：\n got %s\nwant %s", b, want)
 	}
 }
+
+// TIMEOUT 站只采到入口耗时时，perf 仍要输出那一个指标（#4162）：
+// 主线程卡死导致 get/fcp/load 读不到，不等于这一轮没有性能数据。
+func TestCIItemFromPerfEntryOnly(t *testing.T) {
+	ev := pipeline.EvalResult{
+		Stage:    check.JS,
+		Raw:      check.Result{Verdict: check.Run},
+		Verdict:  pipeline.Verdict{Status: check.Timeout},
+		Perf:     &crawl.Perf{EntryMS: 1317},
+		PerfRuns: 1,
+	}
+	item := ciItemFrom(ev)
+	if item.Perf == nil {
+		t.Fatal("只采到入口耗时时 perf 不应为 nil")
+	}
+	if item.Perf.EntryMS != 1317 || item.Perf.GetMS != 0 || item.Perf.LoadMS != 0 {
+		t.Errorf("perf 应只带入已采到的指标：%+v", *item.Perf)
+	}
+	b, err := json.Marshal(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"browserCheck":{"status":"TIMEOUT"},"axiosCheck":{"status":"RUN","failedReason":null},"perf":{"getMs":0,"entryMs":1317,"runs":1}}`
+	if string(b) != want {
+		t.Fatalf("entry-only perf 形状不符：\n got %s\nwant %s", b, want)
+	}
+
+	// 一个指标都没有的空 Perf 仍然不出 perf。
+	empty := ciItemFrom(pipeline.EvalResult{
+		Stage:   check.JS,
+		Raw:     check.Result{Verdict: check.Run},
+		Verdict: pipeline.Verdict{Status: check.Timeout},
+		Perf:    &crawl.Perf{},
+	})
+	if empty.Perf != nil {
+		t.Errorf("空 Perf 不应输出 perf：%+v", *empty.Perf)
+	}
+}

@@ -55,3 +55,25 @@ func TestRenderedPerfMetrics(t *testing.T) {
 	t.Logf("perf: get=%dms fcp=%dms entry=%dms lcp=%dms load=%dms",
 		pf.GetMS, pf.FCPMS, pf.EntryMS, pf.LCPMS, pf.LoadMS)
 }
+
+func TestPerfHasAny(t *testing.T) {
+	var nilPerf *Perf
+	cases := []struct {
+		name string
+		pf   *Perf
+		want bool
+	}{
+		{"nil", nilPerf, false},
+		{"empty", &Perf{}, false},
+		{"get only", &Perf{GetMS: 1}, true},
+		{"fcp only", &Perf{FCPMS: 1}, true},
+		{"entry only", &Perf{EntryMS: 1317}, true},
+		{"lcp only", &Perf{LCPMS: 1}, true},
+		{"load only", &Perf{LoadMS: 1}, true},
+	}
+	for _, c := range cases {
+		if got := c.pf.HasAny(); got != c.want {
+			t.Errorf("%s: HasAny() = %v, want %v", c.name, got, c.want)
+		}
+	}
+}

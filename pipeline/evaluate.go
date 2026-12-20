@@ -111,9 +111,10 @@ func EvaluateURL(ctx context.Context, cdpURL, urlstr string, timeout, jsSettle t
 			p2, err = rp, rerr
 		}
 		if o.Perf {
-			// 失败轮次也收：半程指标（可能只有 get/fcp）仍有价值，MedianPerf 会
-			// 忽略没采到的字段。整轮一个都没采到时不入列，免得拉低样本数。
-			if pf != nil && (pf.GetMS > 0 || pf.FCPMS > 0 || pf.LoadMS > 0) {
+			// 失败轮次也收：半程指标（可能只有 get/fcp，或只有已检索到入口的时刻）
+			// 仍有价值，MedianPerf 会忽略没采到的字段。整轮一个都没采到时不入列，
+			// 免得拉低样本数。
+			if pf.HasAny() {
 				runs = append(runs, *pf)
 			}
 		}

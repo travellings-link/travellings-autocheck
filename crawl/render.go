@@ -410,15 +410,22 @@ func Rendered(ctx context.Context, cdpURL, urlstr string, settle time.Duration, 
 			}
 		}
 		// 性能模式心跳：每 10s 一行，说明仍在等、当前 readyState 与已耗时。
+		// 顺手读一次已发生的指标：页面主线程之后若卡死，预算耗尽时那次读取会失败，
+		// 早已发生的 GET/FCP 就丢了（#4162：只剩 entry_ms，get/fcp 全成 0）。
+		// 读不到时 readPerf 只记 debug、不覆盖已有值。
 		if cfg.perf != nil && time.Since(lastBeat) >= 10*time.Second {
 			lastBeat = time.Now()
 			ready := ""
 			if errS == nil {
 				ready = snap.Ready
 			}
+			rctx, rcancel := context.WithTimeout(tctx, 2*time.Second)
+			readPerf(rctx, cfg.perf)
+			rcancel()
 			log.Info().Str("url", urlstr).Str("ready", ready).
 				Int64("elapsed_ms", time.Since(navStart).Milliseconds()).
 				Bool("entry", cfg.perf.EntryMS > 0).
+				Int64("get_ms", cfg.perf.GetMS).Int64("fcp_ms", cfg.perf.FCPMS).
 				Msg("渲染：仍在等待加载完成")
 		}
 		select {

@@ -42,6 +42,14 @@ type Perf struct {
 	DocStatus int `json:"-"`
 }
 
+// HasAny 报告这一轮是否采到了至少一个指标。
+//
+// 判断「有没有值得带出去的数据」用它，而不是只看 GetMS：页面主线程卡住时
+// GET 可能读不到，但入口耗时早已记下（#4162 的 TIMEOUT 站只剩 entry_ms）。
+func (p *Perf) HasAny() bool {
+	return p != nil && (p.GetMS > 0 || p.FCPMS > 0 || p.EntryMS > 0 || p.LCPMS > 0 || p.LoadMS > 0)
+}
+
 // renderConfig 是 Rendered 的可选行为。零值即现有行为（不采集性能）。
 type renderConfig struct {
 	perf   *Perf

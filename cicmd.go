@@ -90,9 +90,10 @@ func ciItemFrom(ev pipeline.EvalResult) ciItem {
 		reason := ev.Raw.Evidence
 		item.AxiosCheck.FailedReason = &reason
 	}
-	// 一个指标都没采到（渲染腿直接失败）时不出 perf：评论里显示一串「未采集」
-	// 不如不显示，缺字段比假 0 更诚实。
-	if ev.Perf != nil && ev.Perf.GetMS > 0 {
+	// 只要采到任意一个指标就出 perf：TIMEOUT 站常见只采到入口耗时，其余字段在
+	// 评论里显示「未采集」，比整块不显示有用。一个指标都没采到（渲染腿直接失败）
+	// 时不出 perf：评论里显示一串「未采集」不如不显示，缺字段比假 0 更诚实。
+	if ev.Perf.HasAny() {
 		item.Perf = &ciPerf{
 			GetMS:   ev.Perf.GetMS,
 			FCPMS:   ev.Perf.FCPMS,
