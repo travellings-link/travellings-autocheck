@@ -61,13 +61,41 @@ func Finalize(d *gorm.DB, verdicts []pipeline.Verdict, minPct float64) (written 
 // bot run 与 master 共用同一实现。日志措辞与抽取前 runOnce 一致。
 func Write(d *gorm.DB, verdicts []pipeline.Verdict) error {
 	ups := Updates(verdicts)
-	targets, err := db.WriteVerdicts(d, ups)
+	targets, recovered, err := db.WriteVerdicts(d, ups)
 	if err != nil {
 		return err
 	}
 	pkglog.Info().Int("sites", len(ups)).Msg("已写回")
 	notifySites(targets)
+	notifyRecovered(recovered)
 	return nil
+}
+
+// notifyRecovered 在站点恢复 RUN 后给站长 Issue 收尾：追加恢复评论并关闭巡查异常单。
+// 只处理仍 open 且带「巡查异常」标签的 Issue（见 CloseRecovered），失败只记日志。
+func notifyRecovered(rs []db.RecoveredTarget) {
+	if len(rs) == 0 {
+		return
+	}
+	commenter, err := newSiteNotifierFunc()
+	if err != nil {
+		pkglog.Error().Err(err).Msg("初始化站长 Issue 通知失败")
+		return
+	}
+	if commenter == nil {
+		return
+	}
+	for _, r := range rs {
+		n := notice.Notice{SiteID: r.SiteID, Name: r.Name, Link: r.Link, Issue: r.Issue}
+		ok, err := commenter.CloseRecovered(context.Background(), r.Issue, notice.RecoveryComment(n))
+		if err != nil {
+			pkglog.Error().Err(err).Int("site_id", r.SiteID).Int("issue", r.Issue).Msg("站长恢复通知发送失败")
+			continue
+		}
+		if ok {
+			pkglog.Info().Int("site_id", r.SiteID).Int("issue", r.Issue).Msg("站长 Issue 已恢复并关闭")
+		}
+	}
 }
 
 // notifySites 按站长在 webs.issue / webs.email 中选择的渠道发送提醒：

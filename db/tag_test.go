@@ -82,7 +82,7 @@ func TestWriteVerdictsAddsGoTagOnDefaultEntry(t *testing.T) {
 		SiteID: 1, Status: "RUN", Reason: "https://www.travellings.cn/go.html",
 		DefaultGoEntry: true,
 	}}
-	if _, err := WriteVerdicts(d, ups); err != nil {
+	if _, _, err := WriteVerdicts(d, ups); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	if got := tagOf(t, d, 1); got != "blog,tech,go" {
@@ -100,7 +100,7 @@ func TestWriteVerdictsSkipsGoTagForCustomEntry(t *testing.T) {
 		SiteID: 1, Status: "RUN", Reason: "https://www.travellings.cn/train.html",
 		DefaultGoEntry: false,
 	}}
-	if _, err := WriteVerdicts(d, ups); err != nil {
+	if _, _, err := WriteVerdicts(d, ups); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	if got := tagOf(t, d, 1); got != "blog,tech" {
@@ -114,7 +114,7 @@ func TestWriteVerdictsDoesNotDuplicateGoTag(t *testing.T) {
 	seed(t, d, 1, "RUN", "go,blog")
 
 	ups := []VerdictUpdate{{SiteID: 1, Status: "RUN", DefaultGoEntry: true}}
-	if _, err := WriteVerdicts(d, ups); err != nil {
+	if _, _, err := WriteVerdicts(d, ups); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	if got := tagOf(t, d, 1); got != "go,blog" {
@@ -127,7 +127,7 @@ func TestWriteVerdictsLeavesTagOnNonRun(t *testing.T) {
 	d := newWebs(t)
 	seed(t, d, 1, "RUN", "blog")
 
-	if _, err := WriteVerdicts(d, []VerdictUpdate{{SiteID: 1, Status: "LOST", Reason: "no entry"}}); err != nil {
+	if _, _, err := WriteVerdicts(d, []VerdictUpdate{{SiteID: 1, Status: "LOST", Reason: "no entry"}}); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	if got := tagOf(t, d, 1); got != "blog" {
@@ -140,7 +140,7 @@ func TestWriteVerdictsKeepsWaitInvariant(t *testing.T) {
 	d := newWebs(t)
 	seed(t, d, 1, "WAIT", "blog")
 
-	if _, err := WriteVerdicts(d, []VerdictUpdate{{SiteID: 1, Status: "LOST"}}); err != nil {
+	if _, _, err := WriteVerdicts(d, []VerdictUpdate{{SiteID: 1, Status: "LOST"}}); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	var st string
@@ -179,7 +179,7 @@ func TestWriteVerdictsMaintainsRefail(t *testing.T) {
 
 	write := func(u ...VerdictUpdate) {
 		t.Helper()
-		if _, err := WriteVerdicts(d, u); err != nil {
+		if _, _, err := WriteVerdicts(d, u); err != nil {
 			t.Fatalf("write: %v", err)
 		}
 	}
@@ -238,7 +238,7 @@ func TestWriteVerdictsReturnsNotifyTargetsAtRefailMultiples(t *testing.T) {
 			t.Fatalf("seed more %d: %v", c.id, err)
 		}
 	}
-	targets, err := WriteVerdicts(d, []VerdictUpdate{
+	targets, _, err := WriteVerdicts(d, []VerdictUpdate{
 		{SiteID: 1, Status: "LOST", Reason: "no entry after render", Node: "香港初七云"},
 		{SiteID: 2, Status: "ERROR", Reason: "x509: certificate expired", Node: "温州电信家宽"},
 		{SiteID: 3, Status: "TIMEOUT", Reason: "timeout", Node: "南京电信家宽"},
@@ -271,11 +271,51 @@ func TestWriteVerdictsReturnsNotifyTargetsAtRefailMultiples(t *testing.T) {
 		t.Errorf("id7 应返回双通道目标: %+v", targets[3])
 	}
 	// 同站再失败一次：refail 3→4 不在倍数上，不再重复通知。
-	again, err := WriteVerdicts(d, []VerdictUpdate{{SiteID: 1, Status: "LOST", Reason: "no entry", Node: "香港初七云"}})
+	again, _, err := WriteVerdicts(d, []VerdictUpdate{{SiteID: 1, Status: "LOST", Reason: "no entry", Node: "香港初七云"}})
 	if err != nil {
 		t.Fatalf("write again: %v", err)
 	}
 	if len(again) != 0 {
 		t.Errorf("refail 3→4 不应再次触发通知，得到 %+v", again)
+	}
+}
+
+// 只有从连续失败（refail>0、非 WAIT）恢复到 RUN 且登记了 Issue 的站点才进入收尾列表。
+func TestWriteVerdictsReturnsRecoveredTargets(t *testing.T) {
+	d := newWebs(t)
+	for _, c := range []struct {
+		id, refail int
+		status     string
+		issue      interface{}
+	}{
+		{1, 3, "TIMEOUT", 111},
+		{2, 0, "RUN", 222},
+		{3, 3, "WAIT", 333},
+		{4, 3, "TIMEOUT", nil},
+		{5, 6, "LOST", 555},
+	} {
+		seed(t, d, c.id, c.status, "")
+		if err := d.Exec("UPDATE webs SET refail=?, issue=?, name=?, link=? WHERE id=?", c.refail, c.issue, "n", "https://example.com", c.id).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	targets, recovered, err := WriteVerdicts(d, []VerdictUpdate{
+		{SiteID: 1, Status: "RUN"},
+		{SiteID: 2, Status: "RUN"},
+		{SiteID: 3, Status: "RUN"},
+		{SiteID: 4, Status: "RUN"},
+		{SiteID: 5, Status: "LOST", Reason: "x", Node: "n"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(targets) != 0 {
+		t.Errorf("本轮无到倍数失败，不应有提醒目标: %+v", targets)
+	}
+	if len(recovered) != 1 || recovered[0].SiteID != 1 || recovered[0].Issue != 111 {
+		t.Fatalf("只应有 id1 进入恢复收尾，得到 %+v", recovered)
+	}
+	if got := refailOf(t, d, 1); got != 0 {
+		t.Errorf("恢复后 refail 应归零，得到 %d", got)
 	}
 }

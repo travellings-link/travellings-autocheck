@@ -43,7 +43,7 @@ func TestWriteVerdictsWaitAlwaysUnchanged(t *testing.T) {
 	if err := d.Exec("UPDATE webs SET refail=2, failedReason='old', lastManualCheck='2026-01-01 00:00:00' WHERE id=1").Error; err != nil {
 		t.Fatal(err)
 	}
-	targets, err := WriteVerdicts(d, []VerdictUpdate{{SiteID: 1, Status: "RUN", Reason: "fresh reason", DefaultGoEntry: true, Node: "n1"}})
+	targets, _, err := WriteVerdicts(d, []VerdictUpdate{{SiteID: 1, Status: "RUN", Reason: "fresh reason", DefaultGoEntry: true, Node: "n1"}})
 	if err != nil {
 		t.Fatal(err)
 	}

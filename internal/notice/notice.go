@@ -348,6 +348,29 @@ func IssueComment(n Notice) string {
 	return b.String()
 }
 
+// RecoveryComment 生成站点恢复 RUN 后关闭巡查异常单时的 Markdown 评论。
+func RecoveryComment(n Notice) string {
+	rawName := cleanOneLine(n.Name)
+	link := cleanOneLine(n.Link)
+	greeting := "您好："
+	if rawName != "" {
+		greeting = fmt.Sprintf("%s 的站长，您好：", rawName)
+	}
+	linkText := link
+	if linkText == "" {
+		linkText = "（未填写站点链接）"
+	} else if u := safeURL(linkText); u != "" {
+		linkText = u
+	}
+	var b strings.Builder
+	b.WriteString("### 开往自动巡查提醒：站点已恢复正常\n\n")
+	b.WriteString(greeting + "\n\n")
+	fmt.Fprintf(&b, "好消息，您的网站 %s 在最近一次自动巡查中重新通过了检查（判定为 RUN），连续未通过次数已清零，本次巡查异常提醒就此关闭。\n\n", linkText)
+	b.WriteString("之后可以随时查看[开往成员列表](https://list.travellings.cn/)了解站点状态。\n\n")
+	b.WriteString("开往维护组\n由自动巡查系统发布。\n")
+	return b.String()
+}
+
 type smtpConfig struct {
 	Host string
 	Port string

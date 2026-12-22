@@ -470,3 +470,78 @@ func TestLoadKeyFromPathAndContent(t *testing.T) {
 		t.Fatal("非 PEM 必须报错")
 	}
 }
+
+// 恢复收尾只在 Issue 仍 open 且带「巡查异常」时执行：评论 → 关单 → 移除标签；
+// 不带标签或已关闭的 Issue 一律不动。
+func TestSiteNotifierCloseRecovered(t *testing.T) {
+	pemStr := testKey(t)
+	var mu sync.Mutex
+	state, labeled := "open", true
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			fmt.Fprint(w, `{"token":"site-token","expires_at":"2099-01-01T00:00:00Z"}`)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/issues/987"):
+			labels := "[]"
+			if labeled {
+				labels = `[{"name":"巡查异常"},{"name":"待回应"}]`
+			}
+			fmt.Fprintf(w, `{"state":%q,"labels":%s}`, state, labels)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/issues/987/comments"):
+			var body struct {
+				Body string `json:"body"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if !strings.Contains(body.Body, "已恢复正常") {
+				t.Errorf("恢复评论内容不对: %s", body.Body)
+			}
+			calls = append(calls, "comment")
+			fmt.Fprint(w, `{"id":1}`)
+		case r.Method == http.MethodPatch && strings.HasSuffix(r.URL.Path, "/issues/987"):
+			var body struct {
+				State string `json:"state"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			state = body.State
+			calls = append(calls, "close"+body.State)
+			fmt.Fprint(w, `{"state":"closed"}`)
+		case r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/issues/987/labels/巡查异常"):
+			labeled = false
+			calls = append(calls, "unlabel")
+		default:
+			t.Errorf("未预期的请求: %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	oldBase := apiBase
+	apiBase = srv.URL
+	defer func() { apiBase = oldBase }()
+	t.Setenv("GITHUB_APP_ID", "123")
+	t.Setenv("GITHUB_APP_PRIVATE_KEY", pemStr)
+	t.Setenv("GITHUB_APP_INSTALLATION_ID", "42")
+	t.Setenv("GITHUB_SITE_REPO", "")
+	n, err := NewSiteNotifierFromEnv()
+	if err != nil || n == nil {
+		t.Fatalf("NewSiteNotifierFromEnv: n=%v err=%v", n, err)
+	}
+	ok, err := n.CloseRecovered(context.Background(), 987, "已恢复正常")
+	if err != nil || !ok {
+		t.Fatalf("首次收尾应执行: ok=%v err=%v", ok, err)
+	}
+	if strings.Join(calls, ",") != "comment,closeclosed,unlabel" {
+		t.Fatalf("动作顺序不对: %v", calls)
+	}
+	// 已关闭：再调用不产生任何请求。
+	calls = nil
+	if ok, _ := n.CloseRecovered(context.Background(), 987, "已恢复正常"); ok || len(calls) != 0 {
+		t.Errorf("已关闭的 Issue 不应再动: ok=%v calls=%v", ok, calls)
+	}
+	// open 但没有巡查异常标签（例如站长自己的申请单）：不关。
+	state, labeled, calls = "open", false, nil
+	if ok, _ := n.CloseRecovered(context.Background(), 987, "已恢复正常"); ok || len(calls) != 0 {
+		t.Errorf("不带巡查异常标签的 Issue 不应关闭: ok=%v calls=%v", ok, calls)
+	}
+}

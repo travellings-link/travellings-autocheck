@@ -35,6 +35,9 @@ type Web struct {
 	Status       string  `gorm:"column:status"`
 	Name         string  `gorm:"column:name"`
 	Link         string  `gorm:"column:link"`
+	Email        *string `gorm:"column:email"`
+	Issue        *int    `gorm:"column:issue"`
+	Refail       int     `gorm:"column:refail"`
 	Tag          *string `gorm:"column:tag"`
 	FailedReason *string `gorm:"column:failedReason"`
 	// lastManualCheck 列故意不声明字段：30 天豁免在 SQL WHERE 里完成，Go 侧从不读它的值。
@@ -109,6 +112,15 @@ type NotifyTarget struct {
 	Node   string
 }
 
+// RecoveredTarget 是本轮从连续失败恢复到 RUN 的站点快照：只有原本 refail>0、
+// 且站长登记了 Issue 的站点才会返回，用于在站长 Issue 下评论并关闭巡查异常单。
+type RecoveredTarget struct {
+	SiteID int
+	Issue  int
+	Name   string
+	Link   string
+}
+
 // refailNext 计算 webs.refail（连续自动巡查失败次数）的新值。
 // 口径：原状态 WAIT（人工挂起）永远保持原值，哪怕新判定是 RUN；
 // 否则判 RUN 归零，判 IGNORE 保持原值，其余状态一律 +1。
@@ -139,11 +151,12 @@ func refailNext(oldStatus, newStatus string) (any, bool) {
 //
 // WAIT 不变量：旧状态已是 WAIT 的站点整行跳过自动更新，连 failedReason/tag/lastManualCheck 都不动；
 // SQL 里再保留一层 status='WAIT' 永远不改的保护。
-func WriteVerdicts(db *gorm.DB, updates []VerdictUpdate) ([]NotifyTarget, error) {
+func WriteVerdicts(db *gorm.DB, updates []VerdictUpdate) ([]NotifyTarget, []RecoveredTarget, error) {
 	if len(updates) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var targets []NotifyTarget
+	var recovered []RecoveredTarget
 	err := db.Transaction(func(tx *gorm.DB) error {
 		// 旧值批量预读：refail 要按「原本的状态」判定，tag 的 go 追加也要看旧值。
 		// 一轮上千个站点，逐条 SELECT 会把写库变成上千次往返。
@@ -152,7 +165,7 @@ func WriteVerdicts(db *gorm.DB, updates []VerdictUpdate) ([]NotifyTarget, error)
 			ids = append(ids, u.SiteID)
 		}
 		var olds []Web
-		if err := tx.Select("id", "tag", "status").Where("id IN ?", ids).Find(&olds).Error; err != nil {
+		if err := tx.Select("id", "tag", "status", "refail", "issue", "name", "link").Where("id IN ?", ids).Find(&olds).Error; err != nil {
 			return err
 		}
 		oldByID := make(map[int]Web, len(olds))
@@ -165,6 +178,10 @@ func WriteVerdicts(db *gorm.DB, updates []VerdictUpdate) ([]NotifyTarget, error)
 		failNodes := make(map[int]string)
 		for _, u := range updates {
 			old, ok := oldByID[u.SiteID]
+			// 恢复判定用旧值：只有从连续失败恢复到 RUN 才算一次闭环，持续 RUN 的旧 refail 已是 0。
+			if ok && old.Status != statusWait && old.Refail > 0 && u.Status == statusRun && old.Issue != nil && *old.Issue > 0 {
+				recovered = append(recovered, RecoveredTarget{SiteID: old.ID, Issue: *old.Issue, Name: old.Name, Link: old.Link})
+			}
 			if ok && old.Status == statusWait {
 				continue
 			}
@@ -241,9 +258,9 @@ func WriteVerdicts(db *gorm.DB, updates []VerdictUpdate) ([]NotifyTarget, error)
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return targets, nil
+	return targets, recovered, nil
 }
 
 // statusRun / TagGo 用常量而非字面量：判定语汇散落时最容易两处不一致。

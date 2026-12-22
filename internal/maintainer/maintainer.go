@@ -452,6 +452,47 @@ func (n *SiteNotifier) AddLabel(ctx context.Context, issue int, label string) er
 		map[string]any{"labels": []string{label}}, nil)
 }
 
+// CloseRecovered 在站点恢复 RUN 后给巡查异常单收尾：仅当 Issue 仍处于 open 且
+// 带 PatrolAlertLabel 时，追加恢复评论、移除该标签并关闭 Issue。不带标签的
+// open Issue（例如站长自己的申请单）不动，避免误关；返回是否真的执行了收尾。
+func (n *SiteNotifier) CloseRecovered(ctx context.Context, issue int, body string) (bool, error) {
+	if n == nil || n.c == nil {
+		return false, nil
+	}
+	if issue <= 0 {
+		return false, fmt.Errorf("无效的站点 Issue 编号: %d", issue)
+	}
+	path := "/repos/" + n.c.cfg.repo() + "/issues/" + strconv.Itoa(issue)
+	var cur struct {
+		State  string `json:"state"`
+		Labels []struct {
+			Name string `json:"name"`
+		} `json:"labels"`
+	}
+	if err := n.c.get(ctx, path, &cur); err != nil {
+		return false, err
+	}
+	marked := false
+	for _, l := range cur.Labels {
+		if l.Name == PatrolAlertLabel {
+			marked = true
+			break
+		}
+	}
+	if cur.State != "open" || !marked {
+		return false, nil
+	}
+	if err := n.Comment(ctx, issue, body); err != nil {
+		return false, err
+	}
+	if err := n.c.patch(ctx, path, map[string]any{"state": "closed"}, nil); err != nil {
+		return false, err
+	}
+	// 标签清理放在关单之后尽力而为：Issue 已关，标签残留只影响观感，不该回滚结果。
+	_ = n.c.do(ctx, http.MethodDelete, path+"/labels/"+url.PathEscape(PatrolAlertLabel), nil, nil)
+	return true, nil
+}
+
 // accessToken 按需自签自换 installation token；提前 5 分钟过期，避免边界上被拒。
 func (c *client) accessToken(ctx context.Context) (string, error) {
 	c.mu.Lock()
