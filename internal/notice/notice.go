@@ -371,6 +371,33 @@ func RecoveryComment(n Notice) string {
 	return b.String()
 }
 
+// RecoveryEmail 生成站点恢复后的邮件，和 Issue 恢复评论保持同一事实口径。
+func RecoveryEmail(n Notice) Message {
+	rawName := cleanOneLine(n.Name)
+	link := cleanOneLine(n.Link)
+	name := rawName
+	if name == "" {
+		name = "您的网站"
+	}
+	linkText := link
+	if linkText == "" {
+		linkText = "（未填写站点链接）"
+	}
+	subject := fmt.Sprintf("[开往] 站点恢复正常：%s", name)
+	greeting := "您好："
+	if rawName != "" {
+		greeting = fmt.Sprintf("%s 的站长，您好：", rawName)
+	}
+	text := fmt.Sprintf("%s\n\n好消息，您的网站 %s 在最近一次自动巡查中重新通过了检查（判定为 RUN），连续未通过次数已清零，本次巡查异常提醒已关闭。\n\n之后可以随时查看开往成员列表（https://list.travellings.cn/）了解站点状态。\n\n开往维护组\n本邮件由系统自动发送，请勿直接回复。\n", greeting, linkText)
+	esc := html.EscapeString
+	htmlBody := fmt.Sprintf(`<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="margin:0;padding:0;background:#f5f5f5;"><div style="max-width:600px;margin:0 auto;padding:24px 16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;font-size:15px;line-height:1.75;color:#333;"><div style="background:#fff;border-radius:8px;padding:28px;"><h1 style="font-size:22px;margin:0 0 20px;">站点恢复正常</h1><p>%s</p><p>好消息，您的网站 %s 在最近一次自动巡查中重新通过了检查（判定为 <strong>RUN</strong>），连续未通过次数已清零，本次巡查异常提醒已关闭。</p><p>之后可以随时查看<a href="https://list.travellings.cn/">开往成员列表</a>了解站点状态。</p><p style="margin-top:24px;color:#666;">开往维护组</p><p style="color:#999;font-size:12px;">本邮件由系统自动发送，请勿直接回复。</p></div></div></body></html>`, esc(greeting), esc(linkText))
+	if u := safeURL(link); u != "" {
+		text = strings.Replace(text, linkText, u, 1)
+		htmlBody = strings.Replace(htmlBody, esc(linkText), fmt.Sprintf(`<a href="%s">%s</a>`, esc(u), esc(linkText)), 1)
+	}
+	return Message{Subject: subject, Text: text, HTML: htmlBody}
+}
+
 type smtpConfig struct {
 	Host string
 	Port string
@@ -544,12 +571,21 @@ func sendSMTP(ctx context.Context, cfg smtpConfig, fromAddr, toAddr string, msg 
 func EmailEnabled() bool { return strings.TrimSpace(os.Getenv("SMTP_HOST")) != "" }
 
 func SendEmail(ctx context.Context, n Notice) (sent bool, err error) {
+	return sendEmailMessage(ctx, n.Email, BuildEmail(n))
+}
+
+// SendRecoveryEmail 发送站点恢复邮件。未配置 SMTP 或邮箱为空时静默跳过。
+func SendRecoveryEmail(ctx context.Context, n Notice) (sent bool, err error) {
+	return sendEmailMessage(ctx, n.Email, RecoveryEmail(n))
+}
+
+func sendEmailMessage(ctx context.Context, email string, msg Message) (sent bool, err error) {
 	cfg := loadSMTPConfig()
 	if !EmailEnabled() {
 		pkglog.Debug().Msg("未配置 SMTP_HOST，跳过邮件通知")
 		return false, nil
 	}
-	toAddr, err := parseStrictAddress(n.Email)
+	toAddr, err := parseStrictAddress(email)
 	if err != nil {
 		return false, fmt.Errorf("收件人邮箱无效: %w", err)
 	}
@@ -563,7 +599,6 @@ func SendEmail(ctx context.Context, n Notice) (sent bool, err error) {
 		fromName = "开往自动巡查"
 	}
 	fromHeader := mime.BEncoding.Encode("UTF-8", fromName) + " <" + fromAddr + ">"
-	msg := BuildEmail(n)
 	raw, err := composeMessage(fromHeader, toAddr, msg)
 	if err != nil {
 		return false, err
@@ -573,6 +608,6 @@ func SendEmail(ctx context.Context, n Notice) (sent bool, err error) {
 	if err := sendMail(cctx, cfg, fromAddr, toAddr, raw); err != nil {
 		return false, err
 	}
-	pkglog.Info().Int("site_id", n.SiteID).Int("refail", n.Refail).Msg("站长通知邮件已发送")
+	pkglog.Info().Str("to", toAddr).Msg("站长邮件已发送")
 	return true, nil
 }

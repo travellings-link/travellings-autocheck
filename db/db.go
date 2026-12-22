@@ -117,6 +117,7 @@ type NotifyTarget struct {
 type RecoveredTarget struct {
 	SiteID int
 	Issue  int
+	Email  string
 	Name   string
 	Link   string
 }
@@ -165,7 +166,7 @@ func WriteVerdicts(db *gorm.DB, updates []VerdictUpdate) ([]NotifyTarget, []Reco
 			ids = append(ids, u.SiteID)
 		}
 		var olds []Web
-		if err := tx.Select("id", "tag", "status", "refail", "issue", "name", "link").Where("id IN ?", ids).Find(&olds).Error; err != nil {
+		if err := tx.Select("id", "tag", "status", "refail", "issue", "email", "name", "link").Where("id IN ?", ids).Find(&olds).Error; err != nil {
 			return err
 		}
 		oldByID := make(map[int]Web, len(olds))
@@ -179,8 +180,18 @@ func WriteVerdicts(db *gorm.DB, updates []VerdictUpdate) ([]NotifyTarget, []Reco
 		for _, u := range updates {
 			old, ok := oldByID[u.SiteID]
 			// 恢复判定用旧值：只有从连续失败恢复到 RUN 才算一次闭环，持续 RUN 的旧 refail 已是 0。
-			if ok && old.Status != statusWait && old.Refail > 0 && u.Status == statusRun && old.Issue != nil && *old.Issue > 0 {
-				recovered = append(recovered, RecoveredTarget{SiteID: old.ID, Issue: *old.Issue, Name: old.Name, Link: old.Link})
+			if ok && old.Status != statusWait && old.Refail > 0 && u.Status == statusRun {
+				email := ""
+				if old.Email != nil {
+					email = *old.Email
+				}
+				issue := 0
+				if old.Issue != nil {
+					issue = *old.Issue
+				}
+				if issue > 0 || strings.TrimSpace(email) != "" {
+					recovered = append(recovered, RecoveredTarget{SiteID: old.ID, Issue: issue, Email: email, Name: old.Name, Link: old.Link})
+				}
 			}
 			if ok && old.Status == statusWait {
 				continue

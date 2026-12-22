@@ -13,10 +13,10 @@ import (
 
 func stubNotifySends(t *testing.T) (sentEmails *int, alerts *[]maintainer.SystemAlert) {
 	t.Helper()
-	oldSend, oldNew := sendEmailFunc, newSiteNotifierFunc
+	oldSend, oldRecoverySend, oldNew := sendEmailFunc, sendRecoveryEmailFunc, newSiteNotifierFunc
 	oldAlert, oldCfg, oldEmail := alertSystemFunc, maintainerConfigFunc, emailEnabledFunc
 	t.Cleanup(func() {
-		sendEmailFunc, newSiteNotifierFunc = oldSend, oldNew
+		sendEmailFunc, sendRecoveryEmailFunc, newSiteNotifierFunc = oldSend, oldRecoverySend, oldNew
 		alertSystemFunc, maintainerConfigFunc, emailEnabledFunc = oldAlert, oldCfg, oldEmail
 	})
 	n := 0
@@ -37,6 +37,39 @@ func stubNotifySends(t *testing.T) (sentEmails *int, alerts *[]maintainer.System
 	}
 	emailEnabledFunc = func() bool { return true }
 	return &n, &got
+}
+
+func TestNotifyRecoveredSendsEmailWithoutGitHubApp(t *testing.T) {
+	oldSend, oldNew := sendRecoveryEmailFunc, newSiteNotifierFunc
+	t.Cleanup(func() { sendRecoveryEmailFunc, newSiteNotifierFunc = oldSend, oldNew })
+	newSiteNotifierFunc = func() (*maintainer.SiteNotifier, error) { return nil, nil }
+	var got []notice.Notice
+	sendRecoveryEmailFunc = func(_ context.Context, n notice.Notice) (bool, error) {
+		got = append(got, n)
+		return true, nil
+	}
+	notifyRecovered([]db.RecoveredTarget{{SiteID: 7, Name: "email only", Link: "https://example.com", Email: "owner@example.com"}})
+	if len(got) != 1 || got[0].Email != "owner@example.com" || got[0].SiteID != 7 {
+		t.Fatalf("email-only 恢复目标应收到一封恢复邮件：%+v", got)
+	}
+}
+
+func TestNotifyRecoveredKeepsEmailWhenGitHubInitFails(t *testing.T) {
+	oldSend, oldNew := sendRecoveryEmailFunc, newSiteNotifierFunc
+	t.Cleanup(func() { sendRecoveryEmailFunc, newSiteNotifierFunc = oldSend, oldNew })
+	newSiteNotifierFunc = func() (*maintainer.SiteNotifier, error) { return nil, fmt.Errorf("GitHub unavailable") }
+	calls := 0
+	sendRecoveryEmailFunc = func(_ context.Context, n notice.Notice) (bool, error) {
+		calls++
+		if n.Email != "owner@example.com" {
+			t.Fatalf("错误收件人: %q", n.Email)
+		}
+		return true, nil
+	}
+	notifyRecovered([]db.RecoveredTarget{{SiteID: 8, Email: "owner@example.com"}})
+	if calls != 1 {
+		t.Fatalf("GitHub App 初始化失败不应阻断邮件，calls=%d", calls)
+	}
 }
 
 func notifyTargets(n int, withEmail, withIssue bool) []db.NotifyTarget {

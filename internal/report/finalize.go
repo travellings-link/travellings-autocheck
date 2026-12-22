@@ -28,11 +28,12 @@ const siteNotifyPerRoundLimit = 20
 
 // 发送/告警接点做成包级变量，测试可替换，避免真实 SMTP/GitHub 网络依赖。
 var (
-	sendEmailFunc        = notice.SendEmail
-	newSiteNotifierFunc  = maintainer.NewSiteNotifierFromEnv
-	alertSystemFunc      = maintainer.Alert
-	maintainerConfigFunc = maintainer.FromEnv
-	emailEnabledFunc     = notice.EmailEnabled
+	sendEmailFunc         = notice.SendEmail
+	sendRecoveryEmailFunc = notice.SendRecoveryEmail
+	newSiteNotifierFunc   = maintainer.NewSiteNotifierFromEnv
+	alertSystemFunc       = maintainer.Alert
+	maintainerConfigFunc  = maintainer.FromEnv
+	emailEnabledFunc      = notice.EmailEnabled
 )
 
 // Finalize 执行轮末「占比闸门→写回」共享逻辑（MS_TASK §5：bot run 与 master 各调一次，
@@ -80,20 +81,29 @@ func notifyRecovered(rs []db.RecoveredTarget) {
 	commenter, err := newSiteNotifierFunc()
 	if err != nil {
 		pkglog.Error().Err(err).Msg("初始化站长 Issue 通知失败")
-		return
+		commenter = nil
 	}
+	// 邮件渠道不依赖 GitHub App；Issue 初始化失败不能阻断恢复邮件。
 	if commenter == nil {
-		return
+		pkglog.Debug().Msg("GitHub App 不可用，仅跳过恢复 Issue 收尾")
 	}
 	for _, r := range rs {
 		n := notice.Notice{SiteID: r.SiteID, Name: r.Name, Link: r.Link, Issue: r.Issue}
-		ok, err := commenter.CloseRecovered(context.Background(), r.Issue, notice.RecoveryComment(n))
-		if err != nil {
-			pkglog.Error().Err(err).Int("site_id", r.SiteID).Int("issue", r.Issue).Msg("站长恢复通知发送失败")
-			continue
+		if strings.TrimSpace(r.Email) != "" {
+			n.Email = r.Email
+			if sent, err := sendRecoveryEmailFunc(context.Background(), n); err != nil {
+				pkglog.Error().Err(err).Int("site_id", r.SiteID).Msg("站长恢复邮件发送失败")
+			} else if sent {
+				pkglog.Info().Int("site_id", r.SiteID).Msg("站长恢复邮件已发送")
+			}
 		}
-		if ok {
-			pkglog.Info().Int("site_id", r.SiteID).Int("issue", r.Issue).Msg("站长 Issue 已恢复并关闭")
+		if commenter != nil && r.Issue > 0 {
+			ok, err := commenter.CloseRecovered(context.Background(), r.Issue, notice.RecoveryComment(n))
+			if err != nil {
+				pkglog.Error().Err(err).Int("site_id", r.SiteID).Int("issue", r.Issue).Msg("站长恢复 Issue 通知发送失败")
+			} else if ok {
+				pkglog.Info().Int("site_id", r.SiteID).Int("issue", r.Issue).Msg("站长 Issue 已恢复并关闭")
+			}
 		}
 	}
 }
@@ -107,6 +117,7 @@ func notifySites(targets []db.NotifyTarget) {
 	commenter, cerr := newSiteNotifierFunc()
 	if cerr != nil {
 		pkglog.Error().Err(cerr).Msg("初始化站长 Issue 通知失败")
+		commenter = nil
 	}
 	emailOn := emailEnabledFunc()
 	emailN, issueN := 0, 0

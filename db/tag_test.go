@@ -280,22 +280,24 @@ func TestWriteVerdictsReturnsNotifyTargetsAtRefailMultiples(t *testing.T) {
 	}
 }
 
-// 只有从连续失败（refail>0、非 WAIT）恢复到 RUN 且登记了 Issue 的站点才进入收尾列表。
+// 只有从连续失败（refail>0、非 WAIT）恢复到 RUN 且登记了邮件或 Issue 渠道的站点才进入收尾列表。
 func TestWriteVerdictsReturnsRecoveredTargets(t *testing.T) {
 	d := newWebs(t)
 	for _, c := range []struct {
 		id, refail int
 		status     string
+		email      interface{}
 		issue      interface{}
 	}{
-		{1, 3, "TIMEOUT", 111},
-		{2, 0, "RUN", 222},
-		{3, 3, "WAIT", 333},
-		{4, 3, "TIMEOUT", nil},
-		{5, 6, "LOST", 555},
+		{1, 3, "TIMEOUT", "owner@example.com", 111},      // 双渠道
+		{2, 0, "RUN", "email-only@example.com", 222},     // 持续 RUN，不恢复
+		{3, 3, "WAIT", "wait@example.com", 333},          // WAIT 不参与
+		{4, 3, "TIMEOUT", nil, nil},                      // 无通知渠道
+		{5, 6, "LOST", nil, 555},                         // Issue-only
+		{6, 3, "TIMEOUT", "email-only@example.com", nil}, // email-only
 	} {
 		seed(t, d, c.id, c.status, "")
-		if err := d.Exec("UPDATE webs SET refail=?, issue=?, name=?, link=? WHERE id=?", c.refail, c.issue, "n", "https://example.com", c.id).Error; err != nil {
+		if err := d.Exec("UPDATE webs SET refail=?, email=?, issue=?, name=?, link=? WHERE id=?", c.refail, c.email, c.issue, "n", "https://example.com", c.id).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -304,7 +306,8 @@ func TestWriteVerdictsReturnsRecoveredTargets(t *testing.T) {
 		{SiteID: 2, Status: "RUN"},
 		{SiteID: 3, Status: "RUN"},
 		{SiteID: 4, Status: "RUN"},
-		{SiteID: 5, Status: "LOST", Reason: "x", Node: "n"},
+		{SiteID: 5, Status: "RUN"},
+		{SiteID: 6, Status: "RUN"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -312,8 +315,8 @@ func TestWriteVerdictsReturnsRecoveredTargets(t *testing.T) {
 	if len(targets) != 0 {
 		t.Errorf("本轮无到倍数失败，不应有提醒目标: %+v", targets)
 	}
-	if len(recovered) != 1 || recovered[0].SiteID != 1 || recovered[0].Issue != 111 {
-		t.Fatalf("只应有 id1 进入恢复收尾，得到 %+v", recovered)
+	if len(recovered) != 3 || recovered[0].SiteID != 1 || recovered[0].Issue != 111 || recovered[1].SiteID != 5 || recovered[1].Email != "" || recovered[2].SiteID != 6 || recovered[2].Issue != 0 || recovered[2].Email != "email-only@example.com" {
+		t.Fatalf("应收集双渠道、Issue-only、email-only 三种恢复目标，不收集持续RUN/WAIT/无渠道：%+v", recovered)
 	}
 	if got := refailOf(t, d, 1); got != 0 {
 		t.Errorf("恢复后 refail 应归零，得到 %d", got)

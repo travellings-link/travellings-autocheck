@@ -178,6 +178,41 @@ func TestNotifySendsToOwnerWithExpectedHeaders(t *testing.T) {
 	}
 }
 
+func TestRecoveryEmailBuildsClosureMessage(t *testing.T) {
+	n := baseNotice()
+	msg := RecoveryEmail(n)
+	for _, want := range []string{"站点恢复正常", "重新通过了检查", "连续未通过次数已清零", "本次巡查异常提醒已关闭"} {
+		if !strings.Contains(msg.Subject+msg.Text, want) || !strings.Contains(msg.HTML, want) {
+			t.Errorf("恢复邮件缺少 %q", want)
+		}
+	}
+	if !strings.Contains(msg.Text, "判定为 RUN") || !strings.Contains(msg.HTML, "RUN") {
+		t.Error("恢复邮件应明确标出 RUN")
+	}
+	if !strings.Contains(msg.Text, n.Link) || !strings.Contains(msg.HTML, html.EscapeString(n.Link)) {
+		t.Error("恢复邮件应包含站点链接")
+	}
+}
+
+func TestSendRecoveryEmailUsesRecoveryTemplate(t *testing.T) {
+	t.Setenv("SMTP_HOST", "smtp.example.com")
+	old := sendMail
+	t.Cleanup(func() { sendMail = old })
+	var to string
+	sendMail = func(_ context.Context, _ smtpConfig, _, recipient string, _ []byte) error {
+		to = recipient
+		return nil
+	}
+	n := baseNotice()
+	sent, err := SendRecoveryEmail(context.Background(), n)
+	if err != nil || !sent {
+		t.Fatalf("recovery email send: sent=%v err=%v", sent, err)
+	}
+	if to != n.Email {
+		t.Fatalf("应发送恢复模板到站长邮箱，to=%q", to)
+	}
+}
+
 // Issue 评论与邮件同源：动态次数、节点、排查建议、原始记录都在，联系指引改为在本 Issue 回复。
 func TestIssueCommentDynamicAndActionable(t *testing.T) {
 	n := baseNotice()
