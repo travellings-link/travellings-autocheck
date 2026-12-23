@@ -2,8 +2,15 @@ package report
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"travellings-bot-go/db"
@@ -129,5 +136,62 @@ func TestNotifySitesEmailOnlyFlood(t *testing.T) {
 	}
 	if !strings.Contains((*alerts)[0].Summary, "邮件 21") {
 		t.Fatalf("Summary 应注明邮件 21: %s", (*alerts)[0].Summary)
+	}
+}
+
+// 人工接管（open 且无「自动巡查」）的站长 Issue：只发邮件，不评论、不重开、不改标签。
+// 已关闭的 Issue 则由程序接手：评论、重开并打上巡查异常与自动巡查。
+func TestNotifySitesRespectsManualTakeover(t *testing.T) {
+	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, _ := x509.MarshalPKCS8PrivateKey(k)
+	pemStr := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+	var mu sync.Mutex
+	states := map[string]string{"501": `{"state":"open","labels":[{"name":"巡查异常"},{"name":"待回应"}]}`, "502": `{"state":"closed","labels":[]}`}
+	var writes []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if strings.HasSuffix(r.URL.Path, "/access_tokens") {
+			fmt.Fprint(w, `{"token":"t","expires_at":"2099-01-01T00:00:00Z"}`)
+			return
+		}
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/repos/travellings-link/travellings/issues/"), "/")
+		if r.Method == http.MethodGet && len(parts) == 1 {
+			fmt.Fprint(w, states[parts[0]])
+			return
+		}
+		writes = append(writes, r.Method+" "+strings.Join(parts, "/"))
+		fmt.Fprint(w, `{}`)
+	}))
+	defer srv.Close()
+	defer maintainer.SetAPIBaseForTest(srv.URL)()
+	t.Setenv("GITHUB_APP_ID", "123")
+	t.Setenv("GITHUB_APP_PRIVATE_KEY", pemStr)
+	t.Setenv("GITHUB_APP_INSTALLATION_ID", "42")
+	t.Setenv("GITHUB_SITE_REPO", "")
+	oldSend, oldNew, oldEmail := sendEmailFunc, newSiteNotifierFunc, emailEnabledFunc
+	t.Cleanup(func() { sendEmailFunc, newSiteNotifierFunc, emailEnabledFunc = oldSend, oldNew, oldEmail })
+	newSiteNotifierFunc = maintainer.NewSiteNotifierFromEnv
+	emailEnabledFunc = func() bool { return true }
+	emails := 0
+	sendEmailFunc = func(context.Context, notice.Notice) (bool, error) { emails++; return true, nil }
+	notifySites([]db.NotifyTarget{
+		{SiteID: 1, Name: "manual", Link: "https://a.example", Email: "a@example.com", Issue: 501, Refail: 3, Status: "LOST"},
+		{SiteID: 2, Name: "auto", Link: "https://b.example", Issue: 502, Refail: 3, Status: "LOST"},
+	})
+	if emails != 1 {
+		t.Errorf("人工接管不影响邮件渠道，应发 1 封，得到 %d", emails)
+	}
+	for _, w := range writes {
+		if strings.Contains(w, "501") {
+			t.Errorf("人工接管的 Issue 不应被写入: %s", w)
+		}
+	}
+	want := []string{"POST 502/comments", "PATCH 502", "POST 502/labels"}
+	if strings.Join(writes, ",") != strings.Join(want, ",") {
+		t.Errorf("已关闭 Issue 应依次评论、重开、打标签，得到 %v", writes)
 	}
 }

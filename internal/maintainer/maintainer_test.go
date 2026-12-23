@@ -471,12 +471,12 @@ func TestLoadKeyFromPathAndContent(t *testing.T) {
 	}
 }
 
-// 恢复收尾只在 Issue 仍 open 且带「巡查异常」时执行：评论 → 关单 → 移除标签；
-// 不带标签或已关闭的 Issue 一律不动。
+// 恢复收尾只在 Issue 仍 open 且带「自动巡查」（程序控制）时执行：评论 → 关单 → 移除巡查异常与自动巡查；
+// 已关闭、或 open 但无「自动巡查」（人工接管）的 Issue 一律不动。
 func TestSiteNotifierCloseRecovered(t *testing.T) {
 	pemStr := testKey(t)
 	var mu sync.Mutex
-	state, labeled := "open", true
+	state, labeled, auto := "open", true, true
 	var calls []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -485,11 +485,14 @@ func TestSiteNotifierCloseRecovered(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
 			fmt.Fprint(w, `{"token":"site-token","expires_at":"2099-01-01T00:00:00Z"}`)
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/issues/987"):
-			labels := "[]"
+			names := []string{`{"name":"待回应"}`}
 			if labeled {
-				labels = `[{"name":"巡查异常"},{"name":"待回应"}]`
+				names = append(names, `{"name":"巡查异常"}`)
 			}
-			fmt.Fprintf(w, `{"state":%q,"labels":%s}`, state, labels)
+			if auto {
+				names = append(names, `{"name":"自动巡查"}`)
+			}
+			fmt.Fprintf(w, `{"state":%q,"labels":[%s]}`, state, strings.Join(names, ","))
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/issues/987/comments"):
 			var body struct {
 				Body string `json:"body"`
@@ -511,6 +514,9 @@ func TestSiteNotifierCloseRecovered(t *testing.T) {
 		case r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/issues/987/labels/巡查异常"):
 			labeled = false
 			calls = append(calls, "unlabel")
+		case r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/issues/987/labels/自动巡查"):
+			auto = false
+			calls = append(calls, "unauto")
 		default:
 			t.Errorf("未预期的请求: %s %s", r.Method, r.URL.Path)
 		}
@@ -531,7 +537,7 @@ func TestSiteNotifierCloseRecovered(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("首次收尾应执行: ok=%v err=%v", ok, err)
 	}
-	if strings.Join(calls, ",") != "comment,closeclosed,unlabel" {
+	if strings.Join(calls, ",") != "comment,closeclosed,unlabel,unauto" {
 		t.Fatalf("动作顺序不对: %v", calls)
 	}
 	// 已关闭：再调用不产生任何请求。
@@ -539,9 +545,66 @@ func TestSiteNotifierCloseRecovered(t *testing.T) {
 	if ok, _ := n.CloseRecovered(context.Background(), 987, "已恢复正常"); ok || len(calls) != 0 {
 		t.Errorf("已关闭的 Issue 不应再动: ok=%v calls=%v", ok, calls)
 	}
-	// open 但没有巡查异常标签（例如站长自己的申请单）：不关。
-	state, labeled, calls = "open", false, nil
+	// open 但没有任何巡查标签（例如站长自己的申请单）：不关。
+	state, labeled, auto, calls = "open", false, false, nil
 	if ok, _ := n.CloseRecovered(context.Background(), 987, "已恢复正常"); ok || len(calls) != 0 {
-		t.Errorf("不带巡查异常标签的 Issue 不应关闭: ok=%v calls=%v", ok, calls)
+		t.Errorf("不带自动巡查标签的 Issue 不应关闭: ok=%v calls=%v", ok, calls)
+	}
+	// open 且带巡查异常、但「自动巡查」已被人工去掉：视为人工接管，不评论不关闭不改标签。
+	state, labeled, auto, calls = "open", true, false, nil
+	if ok, _ := n.CloseRecovered(context.Background(), 987, "已恢复正常"); ok || len(calls) != 0 {
+		t.Errorf("人工接管的 Issue 不应被程序收尾: ok=%v calls=%v", ok, calls)
+	}
+}
+
+// 提醒前的控制权判断：已关闭由程序接手；open 只有带「自动巡查」才归程序，否则人工接管。
+func TestSiteNotifierAutoControlled(t *testing.T) {
+	pemStr := testKey(t)
+	var mu sync.Mutex
+	state, labels := "open", `[]`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			fmt.Fprint(w, `{"token":"site-token","expires_at":"2099-01-01T00:00:00Z"}`)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/issues/987"):
+			fmt.Fprintf(w, `{"state":%q,"labels":%s}`, state, labels)
+		default:
+			t.Errorf("控制权判断只应 GET Issue，收到 %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	oldBase := apiBase
+	apiBase = srv.URL
+	defer func() { apiBase = oldBase }()
+	t.Setenv("GITHUB_APP_ID", "123")
+	t.Setenv("GITHUB_APP_PRIVATE_KEY", pemStr)
+	t.Setenv("GITHUB_APP_INSTALLATION_ID", "42")
+	t.Setenv("GITHUB_SITE_REPO", "")
+	n, err := NewSiteNotifierFromEnv()
+	if err != nil || n == nil {
+		t.Fatalf("NewSiteNotifierFromEnv: n=%v err=%v", n, err)
+	}
+	for _, c := range []struct {
+		state, labels string
+		want          bool
+	}{
+		{"closed", `[]`, true},
+		{"closed", `[{"name":"巡查异常"}]`, true},
+		{"open", `[{"name":"自动巡查"},{"name":"巡查异常"}]`, true},
+		{"open", `[{"name":"巡查异常"},{"name":"待回应"}]`, false},
+		{"open", `[]`, false},
+	} {
+		mu.Lock()
+		state, labels = c.state, c.labels
+		mu.Unlock()
+		got, err := n.AutoControlled(context.Background(), 987)
+		if err != nil || got != c.want {
+			t.Errorf("state=%s labels=%s: got=%v err=%v want=%v", c.state, c.labels, got, err, c.want)
+		}
+	}
+	if _, err := n.AutoControlled(context.Background(), 0); err == nil {
+		t.Error("无效 Issue 编号应报错")
 	}
 }

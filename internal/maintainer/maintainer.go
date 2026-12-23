@@ -436,25 +436,68 @@ func (n *SiteNotifier) Reopen(ctx context.Context, issue int) error {
 // PatrolAlertLabel 是 autocheck 发出巡查提醒时给站长 Issue 追加的标签（travellings 仓已有）。
 const PatrolAlertLabel = "巡查异常"
 
-// AddLabel 给站长 Issue 追加一个标签。POST /labels 是追加语义，不会覆盖已有标签；
+// AutoPatrolLabel 标记「本 Issue 由自动巡查程序控制」。open 且不带它的 Issue 视为人工接管，
+// 程序不再评论、重开或关闭；程序接手时打上，恢复关单时去掉。
+const AutoPatrolLabel = "自动巡查"
+
+// issueState 读取 Issue 当前状态与标签集合。
+func (n *SiteNotifier) issueState(ctx context.Context, issue int) (string, map[string]bool, error) {
+	var cur struct {
+		State  string `json:"state"`
+		Labels []struct {
+			Name string `json:"name"`
+		} `json:"labels"`
+	}
+	if err := n.c.get(ctx, "/repos/"+n.c.cfg.repo()+"/issues/"+strconv.Itoa(issue), &cur); err != nil {
+		return "", nil, err
+	}
+	labels := make(map[string]bool, len(cur.Labels))
+	for _, l := range cur.Labels {
+		labels[l.Name] = true
+	}
+	return cur.State, labels, nil
+}
+
+// AutoControlled 判断巡查提醒能否由程序处理这个 Issue：已关闭的单由程序接手；
+// open 的单只有带 AutoPatrolLabel 才归程序，否则是人工接管，返回 false。
+func (n *SiteNotifier) AutoControlled(ctx context.Context, issue int) (bool, error) {
+	if n == nil || n.c == nil {
+		return false, nil
+	}
+	if issue <= 0 {
+		return false, fmt.Errorf("无效的站点 Issue 编号: %d", issue)
+	}
+	state, labels, err := n.issueState(ctx, issue)
+	if err != nil {
+		return false, err
+	}
+	return state != "open" || labels[AutoPatrolLabel], nil
+}
+
+// AddLabel 给站长 Issue 追加标签。POST /labels 是追加语义，不会覆盖已有标签；
 // 已带该标签时 GitHub 原样返回，天然幂等。
-func (n *SiteNotifier) AddLabel(ctx context.Context, issue int, label string) error {
+func (n *SiteNotifier) AddLabel(ctx context.Context, issue int, labels ...string) error {
 	if n == nil || n.c == nil {
 		return nil
 	}
 	if issue <= 0 {
 		return fmt.Errorf("无效的站点 Issue 编号: %d", issue)
 	}
-	if strings.TrimSpace(label) == "" {
+	if len(labels) == 0 {
 		return errors.New("标签为空")
 	}
+	for _, l := range labels {
+		if strings.TrimSpace(l) == "" {
+			return errors.New("标签为空")
+		}
+	}
 	return n.c.post(ctx, "/repos/"+n.c.cfg.repo()+"/issues/"+strconv.Itoa(issue)+"/labels",
-		map[string]any{"labels": []string{label}}, nil)
+		map[string]any{"labels": labels}, nil)
 }
 
 // CloseRecovered 在站点恢复 RUN 后给巡查异常单收尾：仅当 Issue 仍处于 open 且
-// 带 PatrolAlertLabel 时，追加恢复评论、移除该标签并关闭 Issue。不带标签的
-// open Issue（例如站长自己的申请单）不动，避免误关；返回是否真的执行了收尾。
+// 带 AutoPatrolLabel（程序控制）时，追加恢复评论、关闭 Issue，再移除巡查异常与自动巡查标签。
+// 人工接管（open 但无 AutoPatrolLabel）或已关闭的 Issue 不动；返回是否真的执行了收尾。
 func (n *SiteNotifier) CloseRecovered(ctx context.Context, issue int, body string) (bool, error) {
 	if n == nil || n.c == nil {
 		return false, nil
@@ -463,23 +506,11 @@ func (n *SiteNotifier) CloseRecovered(ctx context.Context, issue int, body strin
 		return false, fmt.Errorf("无效的站点 Issue 编号: %d", issue)
 	}
 	path := "/repos/" + n.c.cfg.repo() + "/issues/" + strconv.Itoa(issue)
-	var cur struct {
-		State  string `json:"state"`
-		Labels []struct {
-			Name string `json:"name"`
-		} `json:"labels"`
-	}
-	if err := n.c.get(ctx, path, &cur); err != nil {
+	state, labels, err := n.issueState(ctx, issue)
+	if err != nil {
 		return false, err
 	}
-	marked := false
-	for _, l := range cur.Labels {
-		if l.Name == PatrolAlertLabel {
-			marked = true
-			break
-		}
-	}
-	if cur.State != "open" || !marked {
+	if state != "open" || !labels[AutoPatrolLabel] {
 		return false, nil
 	}
 	if err := n.Comment(ctx, issue, body); err != nil {
@@ -489,7 +520,11 @@ func (n *SiteNotifier) CloseRecovered(ctx context.Context, issue int, body strin
 		return false, err
 	}
 	// 标签清理放在关单之后尽力而为：Issue 已关，标签残留只影响观感，不该回滚结果。
-	_ = n.c.do(ctx, http.MethodDelete, path+"/labels/"+url.PathEscape(PatrolAlertLabel), nil, nil)
+	for _, l := range []string{PatrolAlertLabel, AutoPatrolLabel} {
+		if labels[l] {
+			_ = n.c.do(ctx, http.MethodDelete, path+"/labels/"+url.PathEscape(l), nil, nil)
+		}
+	}
 	return true, nil
 }
 

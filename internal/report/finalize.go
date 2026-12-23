@@ -156,6 +156,17 @@ func notifySites(targets []db.NotifyTarget) {
 			if commenter == nil {
 				continue
 			}
+			// 人工接管（open 且无「自动巡查」）的 Issue 不评论、不重开、不改标签；
+			// 读不到状态时同样不干预，宁可漏一条提醒也不打扰人工跟进。
+			auto, err := commenter.AutoControlled(context.Background(), t.Issue)
+			if err != nil {
+				pkglog.Error().Err(err).Int("site_id", t.SiteID).Int("issue", t.Issue).Msg("读取站长 Issue 状态失败，跳过 Issue 提醒")
+				continue
+			}
+			if !auto {
+				pkglog.Info().Int("site_id", t.SiteID).Int("issue", t.Issue).Msg("站长 Issue 已由人工接管，跳过 Issue 提醒")
+				continue
+			}
 			if err := commenter.Comment(context.Background(), t.Issue, notice.IssueComment(n)); err != nil {
 				pkglog.Error().Err(err).Int("site_id", t.SiteID).Int("issue", t.Issue).Msg("站长 Issue 回复发送失败")
 			} else {
@@ -167,12 +178,12 @@ func notifySites(targets []db.NotifyTarget) {
 				} else {
 					pkglog.Info().Int("site_id", t.SiteID).Int("issue", t.Issue).Msg("站长 Issue 已重新打开")
 				}
-				// 标出这是巡查提醒触发的 reopen，与站长回复/变更申请等手动 reopen 区分；
+				// 打上巡查异常与自动巡查：后者表示本单由程序控制，人工去掉它即视为接管。
 				// 失败只记日志，不影响已发出的评论。
-				if err := commenter.AddLabel(context.Background(), t.Issue, maintainer.PatrolAlertLabel); err != nil {
+				if err := commenter.AddLabel(context.Background(), t.Issue, maintainer.PatrolAlertLabel, maintainer.AutoPatrolLabel); err != nil {
 					pkglog.Error().Err(err).Int("site_id", t.SiteID).Int("issue", t.Issue).Msg("站长 Issue 打标签失败")
 				} else {
-					pkglog.Info().Int("site_id", t.SiteID).Int("issue", t.Issue).Str("label", maintainer.PatrolAlertLabel).Msg("站长 Issue 已打标签")
+					pkglog.Info().Int("site_id", t.SiteID).Int("issue", t.Issue).Msg("站长 Issue 已打标签")
 				}
 			}
 		}
