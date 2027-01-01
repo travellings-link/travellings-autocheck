@@ -44,9 +44,10 @@ func normalizeURL(s string) string {
 	return "https://" + strings.TrimPrefix(s, "//")
 }
 
-// Raw 执行抓取阶段：GET、跟随 3xx（requests 默认跟随，上限同 http.Client 默认 10 次）。
-// 自定义 ResponseHandler 捕获状态码 + body——非 2xx 也要（403 记 403，CheckStatus 默认
-// 会拒绝，故不用它）。
+// Raw 执行抓取阶段：GET、跟随 3xx（上限同 http.Client 默认 10 次），并跟随 2xx 页面
+// 中的 <meta http-equiv="refresh" content="...; url=..."> 跳转（最多 3 跳、防环）。
+// 首页 meta refresh 跳转壳（如 blog.kfdzcoffee.cn → /zh/）在抓取阶段就能拿到真实页面，
+// 无需为此升级浏览器。自定义 ResponseHandler 捕获状态码 + body——非 2xx 不跟随 meta refresh。
 // 传输层失败折叠进 Page.FetchErr（证据而非 Go error，B 依它路由）。
 func Raw(ctx context.Context, urlstr string, timeout time.Duration) check.Page {
 	urlstr = normalizeURL(urlstr)
@@ -57,54 +58,65 @@ func Raw(ctx context.Context, urlstr string, timeout time.Duration) check.Page {
 	}
 	cl := &http.Client{Timeout: timeout}
 
-	var buf []byte
-	var headers http.Header
-	status := 0
-	handle := func(r *http.Response) error {
-		status = r.StatusCode
-		headers = r.Header.Clone()
-		b, err := io.ReadAll(io.LimitReader(r.Body, maxBody))
-		if err != nil {
-			return err
+	fetchOne := func(u string) (int, []byte, http.Header, error) {
+		var buf []byte
+		var headers http.Header
+		status := 0
+		handle := func(r *http.Response) error {
+			status = r.StatusCode
+			headers = r.Header.Clone()
+			b, err := io.ReadAll(io.LimitReader(r.Body, maxBody))
+			if err != nil {
+				return err
+			}
+			buf = b
+			return nil
 		}
-		buf = b
-		return nil
+		err := requests.
+			URL(u).
+			Client(cl).
+			// 必须显式关掉默认校验器，否则 403/404/429 会以 ErrValidator 失败记成 FetchErr。
+			AddValidator(func(*http.Response) error { return nil }).
+			Header("User-Agent", BotUA).
+			Header("Referer", Referer).
+			Header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8").
+			Header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8").
+			Header("Sec-Fetch-Dest", "document").
+			Header("Sec-Fetch-Mode", "navigate").
+			Header("Sec-Fetch-User", "?1").
+			Header("Upgrade-Insecure-Requests", "1").
+			Handle(handle).
+			Fetch(ctx)
+		return status, buf, headers, err
 	}
 
-	err := requests.
-		URL(urlstr).
-		Client(cl).
-		// 必须显式关掉默认校验器。requests 在没有 validator 时会套
-		// DefaultValidator = CheckStatus(200,201,202,203,204)，而 Handle() 设的是
-		// handler、不是 validator——于是 403/404/429 会以 ErrValidator 的形式失败，
-		// 被下面的 classify 记成传输错误，Status 停在 0，最终判 ERROR 而不是
-		// "403"。实测 httpbin/status/403 复现。registry 里保留一条恒真校验器，
-		// 校验环节就不会回落到 DefaultValidator。
-		AddValidator(func(*http.Response) error { return nil }).
-		Header("User-Agent", BotUA).
-		Header("Referer", Referer).
-		Header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8").
-		Header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8").
-		Header("Sec-Fetch-Dest", "document").
-		Header("Sec-Fetch-Mode", "navigate").
-		Header("Sec-Fetch-User", "?1").
-		Header("Upgrade-Insecure-Requests", "1").
-		Handle(handle).
-		Fetch(ctx)
-	if err != nil {
-		p.FetchErr = classify(err, ctx)
-		return p
+	const maxMetaHops = 3
+	visited := map[string]bool{urlstr: true}
+	cur := urlstr
+	for hop := 0; ; hop++ {
+		status, body, headers, err := fetchOne(cur)
+		if err != nil {
+			p.FetchErr = classify(err, ctx)
+			return p
+		}
+		if status == 0 {
+			p.FetchErr = "no response status"
+			return p
+		}
+		p.Status = status
+		p.HTML = string(body)
+		p.Header = headers
+		p.FinalURL = cur
+		if status < 200 || status >= 300 || hop >= maxMetaHops {
+			break
+		}
+		next := metaRefreshURL(cur, p.HTML)
+		if next == "" || visited[next] {
+			break
+		}
+		visited[next] = true
+		cur = next
 	}
-	if status == 0 {
-		p.FetchErr = "no response status"
-		return p
-	}
-	p.Status = status
-	p.HTML = string(buf)
-	p.Header = headers
-	// FinalURL：resolved 后的 URL。requests 不给 final，用原始 url（重定向后
-	// 页面里的相对链接以最终域为 base，此处为近似，渲染阶段以浏览器 location 为准）。
-	p.FinalURL = urlstr
 	p.Links = check.ExtractLinks(p.FinalURL, p.HTML)
 	return p
 }
