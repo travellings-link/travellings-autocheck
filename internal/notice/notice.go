@@ -341,6 +341,8 @@ func IssueComment(n Notice) string {
 	b.WriteString("\n" + ruleText + "\n\n")
 	fmt.Fprintf(&b, "针对本次 **%s**，建议您优先检查：\n\n", status)
 	for _, tip := range tips {
+		// Issue Markdown 中反引号内的 URL 不会被 autolink，避免紧随其后的「；」被吞进链接。
+		tip = strings.ReplaceAll(tip, "https://www.travellings.cn/go.html", "`https://www.travellings.cn/go.html`")
 		b.WriteString("- " + tip + "\n")
 	}
 	b.WriteString("\n如果这是误报，或者你已经修复了问题，欢迎直接在本 Issue 下回复，或发送邮件至 " + ContactAddress + "；也可以等待下一轮自动巡查。\n\n")

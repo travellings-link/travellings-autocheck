@@ -214,6 +214,23 @@ func TestSendRecoveryEmailUsesRecoveryTemplate(t *testing.T) {
 }
 
 // Issue 评论与邮件同源：动态次数、节点、排查建议、原始记录都在，联系指引改为在本 Issue 回复。
+func TestIssueCommentWrapsEntryURLInBackticks(t *testing.T) {
+	cases := []Notice{
+		{SiteID: 1, Name: "测试站", Link: "https://example.com", Refail: 3, Status: "LOST", Reason: "no entry after render", Node: "node1"},
+		{SiteID: 2, Name: "默认分支站", Link: "https://example.com", Refail: 3, Status: "HTTP", Reason: "unexpected status", Node: "node1"},
+	}
+	for _, n := range cases {
+		got := IssueComment(n)
+		if !strings.Contains(got, "`https://www.travellings.cn/go.html`；") {
+			t.Fatalf("IssueComment should wrap entry URL in backticks, status=%s:\n%s", n.Status, got)
+		}
+		m := BuildEmail(n)
+		if strings.Contains(m.HTML, "`https://") || strings.Contains(m.Text, "`https://") {
+			t.Fatalf("email body should keep bare URL without backticks, status=%s", n.Status)
+		}
+	}
+}
+
 func TestIssueCommentDynamicAndActionable(t *testing.T) {
 	n := baseNotice()
 	n.Refail = 9
