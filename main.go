@@ -50,7 +50,6 @@ func main() {
 	root.AddCommand(getCmd())
 	root.AddCommand(ciCmd())
 	root.AddCommand(runCmd())
-	root.AddCommand(ctfSimCmd())
 	root.AddCommand(masterCmd())
 	root.AddCommand(workerCmd())
 
