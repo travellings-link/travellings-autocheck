@@ -69,11 +69,16 @@ func getCmd() *cobra.Command {
 			out := runGet(cmd.Context(), cdpURL, args[0], timeout, jsSettle, forceJS)
 			if asJSON {
 				enc := json.NewEncoder(cmd.OutOrStdout())
+				enc.SetEscapeHTML(false)
 				enc.SetIndent("", "  ")
 				return enc.Encode(out)
 			}
-			fmt.Fprintf(cmd.ErrOrStderr(), "stage=%s status=%d final_url=%s verdict=%s evidence=%s html_bytes=%d\n",
-				out.Stage, out.Status, out.FinalURL, out.Verdict, out.Evidence, len(out.HTML))
+			mode := "HTTP 抓取（raw，未使用浏览器）"
+			if out.Stage == string(check.JS) {
+				mode = "浏览器渲染（js）"
+			}
+			fmt.Fprintf(cmd.ErrOrStderr(), "请求地址：%s\n抓取方式：%s\nHTTP 状态：%d\n正文大小：%d 字节\n巡查判定：%s（原因：%s）\n以下为响应 HTML 原文：\n",
+				out.URL, mode, out.Status, len(out.HTML), out.Verdict, out.Evidence)
 			_, err := fmt.Fprint(cmd.OutOrStdout(), out.HTML)
 			return err
 		},
