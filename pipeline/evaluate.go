@@ -32,6 +32,10 @@ type EvalResult struct {
 	// RawMS / JSMS 两阶段各自耗时；未进入渲染阶段时 JSMS 为 0。
 	RawMS time.Duration
 	JSMS  time.Duration
+	// RawPage / JSPage 保留两腿拿到的原始页面（含 HTML 原文），供 get 子命令
+	// 原样展示巡查实际收到的内容；JSPage 仅在本轮进入渲染阶段时填充。
+	RawPage check.Page
+	JSPage  check.Page
 	// Perf 是浏览器侧性能指标；只有开了性能采集且真的起过浏览器才有值。
 	// 多轮采样时为各轮中位数，见 crawl.MedianPerf。
 	Perf *crawl.Perf
@@ -50,6 +54,8 @@ type EvalOptions struct {
 	// CI 用它换掉原来的「浏览器腿 SKIP」：issue 评论里的浏览器检查必须每站都真的
 	// 跑一遍，才能同时给出真实性能指标。代价是每站多一次渲染，单站 CI 场景可接受。
 	ForceRender bool
+	// DOM 开启时，渲染腿命中即返也会把完整 outerHTML 带回 JSPage.HTML。
+	DOM bool
 }
 
 // EvaluateURL 对单个网址做判定，不读也不写数据库。
@@ -69,7 +75,7 @@ func EvaluateURL(ctx context.Context, cdpURL, urlstr string, timeout, jsSettle t
 	cancelRaw()
 	res := check.Evaluate(p, check.Raw)
 	wafEscalated := res.Escalate && strings.HasPrefix(res.Evidence, "WAF challenge:")
-	out := EvalResult{Stage: check.Raw, Raw: res, RawMS: time.Since(rawStart)}
+	out := EvalResult{Stage: check.Raw, Raw: res, RawMS: time.Since(rawStart), RawPage: p}
 	if !res.Escalate && !o.ForceRender {
 		out.Verdict = Verdict{SiteID: 0, URL: urlstr, Status: res.Verdict, Stage: check.Raw, Evidence: res.Evidence}
 		pkglog.Info().Str("url", urlstr).Str("verdict", string(res.Verdict)).
@@ -105,10 +111,14 @@ func EvaluateURL(ctx context.Context, cdpURL, urlstr string, timeout, jsSettle t
 				Int64("budget_ms", crawl.PerfBudget.Milliseconds()).
 				Msg("渲染：本轮开始（导航预算已放宽）")
 		}
+		if o.DOM {
+			ropts = append(ropts, crawl.WithDOM())
+		}
 		rp, rerr := crawl.Rendered(ctx, cdpURL, urlstr, jsSettle, hit, ropts...)
 		if i == 0 {
 			// 结论以第一轮为准：多轮只为了让性能数字更稳，不是为了让判定更宽松。
 			p2, err = rp, rerr
+			out.JSPage = rp
 		}
 		if o.Perf {
 			// 失败轮次也收：半程指标（可能只有 get/fcp，或只有已检索到入口的时刻）

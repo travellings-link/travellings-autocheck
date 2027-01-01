@@ -396,7 +396,11 @@ func Rendered(ctx context.Context, cdpURL, urlstr string, settle time.Duration, 
 						cfg.perf.EntryMS = time.Since(navStart).Milliseconds()
 					}
 				} else {
-					// 命中即返；此处不需要 HTML，省掉最贵的那次往返。
+					// 命中即返；常规巡查不需要 HTML，省掉最贵的那次往返。
+					// 显式开启 WithDOM 的调用方（如 get）例外。
+					if cfg.dom {
+						p.HTML = grabOuterHTML(navCtx)
+					}
 					return p, nil
 				}
 			}

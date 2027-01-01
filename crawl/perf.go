@@ -54,10 +54,18 @@ func (p *Perf) HasAny() bool {
 type renderConfig struct {
 	perf   *Perf
 	budget time.Duration
+	dom    bool
 }
 
 // RenderOption 给 Rendered 追加可选行为，避免为了一个开关改动既有调用点签名。
 type RenderOption func(*renderConfig)
+
+// WithDOM 让渲染阶段在命中即返时也抓一次完整 outerHTML 写回 Page.HTML。
+// 默认关闭（命中即返是巡查的热路径，不为不需要 HTML 的调用方多花一次往返）；
+// 供 get 子命令这类需要查看页面原文的工具开启。
+func WithDOM() RenderOption {
+	return func(c *renderConfig) { c.dom = true }
+}
 
 // WithPerf 打开性能采集：注入早于页面脚本的观测器，并把导航预算放宽到 budget
 // （<=0 取 PerfBudget）。采集结果写入 pf——即使渲染出错，调用方也能拿到部分值。

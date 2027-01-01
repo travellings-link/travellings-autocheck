@@ -47,8 +47,10 @@ func main() {
 	root.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "输出 debug 级日志")
 	root.PersistentFlags().StringVar(&cfgLogFile, "log-file", "", "日志写入指定文件（JSON 行格式）；留空则输出到 stderr")
 	root.AddCommand(checkCmd())
+	root.AddCommand(getCmd())
 	root.AddCommand(ciCmd())
 	root.AddCommand(runCmd())
+	root.AddCommand(ctfSimCmd())
 	root.AddCommand(masterCmd())
 	root.AddCommand(workerCmd())
 
