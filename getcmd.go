@@ -8,7 +8,9 @@ import (
 
 	"travellings-bot-go/check"
 	"travellings-bot-go/crawl"
+	"travellings-bot-go/internal/ui"
 
+	"github.com/charmbracelet/bubbles/table"
 	"github.com/spf13/cobra"
 )
 
@@ -73,12 +75,25 @@ func getCmd() *cobra.Command {
 				enc.SetIndent("", "  ")
 				return enc.Encode(out)
 			}
-			mode := "HTTP 抓取（raw，未使用浏览器）"
-			if out.Stage == string(check.JS) {
-				mode = "浏览器渲染（js）"
+			// 与 check 子命令同款表格；写 stderr 以保 stdout 为纯 HTML 原文。
+			r := ui.NewReporter(cmd.ErrOrStderr())
+			r.Block(ui.NewTable([]table.Column{
+				{Title: "字段", Width: 14},
+				{Title: "值", Width: 70},
+			}, []table.Row{
+				{"url", out.URL},
+				{"verdict", out.Verdict},
+				{"stage", out.Stage},
+				{"status", fmt.Sprint(out.Status)},
+				{"html_bytes", fmt.Sprint(len(out.HTML))},
+			}).View())
+			r.Blank()
+			r.Text(ui.LabelStyle.Render("evidence"))
+			for _, ln := range ui.WrapText(out.Evidence, ui.TerminalWidth()-2) {
+				r.Text("  " + ln)
 			}
-			fmt.Fprintf(cmd.ErrOrStderr(), "请求地址：%s\n抓取方式：%s\nHTTP 状态：%d\n正文大小：%d 字节\n巡查判定：%s（原因：%s）\n以下为响应 HTML 原文：\n",
-				out.URL, mode, out.Status, len(out.HTML), out.Verdict, out.Evidence)
+			r.Blank()
+			r.Text(ui.LabelStyle.Render("HTML 原文见下方 stdout"))
 			_, err := fmt.Fprint(cmd.OutOrStdout(), out.HTML)
 			return err
 		},
