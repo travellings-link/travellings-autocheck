@@ -345,7 +345,8 @@ func IssueComment(n Notice) string {
 		tip = strings.ReplaceAll(tip, "https://www.travellings.cn/go.html", "`https://www.travellings.cn/go.html`")
 		b.WriteString("- " + tip + "\n")
 	}
-	b.WriteString("\n如果这是误报，或者你已经修复了问题，欢迎直接在本 Issue 下回复，或发送邮件至 " + ContactAddress + "；也可以等待下一轮自动巡查。\n\n")
+	b.WriteString("\n如果这是误报，或者你已经修复了原网站的问题，欢迎直接在本 Issue 下回复，或发送邮件至 " + ContactAddress + "；也可以等待下一轮自动巡查（站点恢复后本单会自动关闭）。\n\n")
+	b.WriteString("如果您是要更换网址、网站名称或修改通知联系方式，烦请前往提交 [申请变更信息](" + changeRequestURL(n) + ")，相关字段已为您预填。变更审核生效后，原巡查工单会自动收尾关闭，后续提醒以变更后的设置为准。\n\n")
 	b.WriteString("开往维护组\n由自动巡查系统发布。\n")
 	return b.String()
 }

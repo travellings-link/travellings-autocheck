@@ -246,6 +246,8 @@ func TestIssueCommentDynamicAndActionable(t *testing.T) {
 		ContactAddress,
 		"原始巡查记录：\n\n    no entry after render\n    second <line>",
 		"如果这是误报",
+		"[申请变更信息](" + changeRequestURL(n) + ")",
+		"原巡查工单会自动收尾关闭",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("Issue 评论缺 %q:\n%s", want, body)
