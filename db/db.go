@@ -112,8 +112,8 @@ type NotifyTarget struct {
 	Node   string
 }
 
-// RecoveredTarget 是本轮从连续失败恢复到 RUN 的站点快照：只有原本 refail>0、
-// 且站长登记了 Issue 的站点才会返回，用于在站长 Issue 下评论并关闭巡查异常单。
+// RecoveredTarget 是本轮从连续失败恢复到 RUN 的站点快照：只有原本 refail>=3（已触发过
+// 异常提醒）且站长登记了邮件或 Issue 渠道的站点才会返回，用于恢复收尾通知。
 type RecoveredTarget struct {
 	SiteID int
 	Issue  int
@@ -179,8 +179,9 @@ func WriteVerdicts(db *gorm.DB, updates []VerdictUpdate) ([]NotifyTarget, []Reco
 		failNodes := make(map[int]string)
 		for _, u := range updates {
 			old, ok := oldByID[u.SiteID]
-			// 恢复判定用旧值：只有从连续失败恢复到 RUN 才算一次闭环，持续 RUN 的旧 refail 已是 0。
-			if ok && old.Status != statusWait && old.Refail > 0 && u.Status == statusRun {
+			// 恢复判定用旧值：只有达到过异常提醒门槛（refail>=3、非 WAIT）后恢复到 RUN 才收尾；
+			// refail 1~2 次的短暂波动没发过异常提醒，不补发恢复通知（但下方 refail 计数仍照常归零）。
+			if ok && old.Status != statusWait && old.Refail >= 3 && u.Status == statusRun {
 				email := ""
 				if old.Email != nil {
 					email = *old.Email

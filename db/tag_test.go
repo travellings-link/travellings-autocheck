@@ -280,7 +280,7 @@ func TestWriteVerdictsReturnsNotifyTargetsAtRefailMultiples(t *testing.T) {
 	}
 }
 
-// 只有从连续失败（refail>0、非 WAIT）恢复到 RUN 且登记了邮件或 Issue 渠道的站点才进入收尾列表。
+// 只有从连续失败（refail>=3、非 WAIT，即已触发过异常提醒）恢复到 RUN 且登记了邮件或 Issue 渠道的站点才进入收尾列表。
 func TestWriteVerdictsReturnsRecoveredTargets(t *testing.T) {
 	d := newWebs(t)
 	for _, c := range []struct {
@@ -295,6 +295,8 @@ func TestWriteVerdictsReturnsRecoveredTargets(t *testing.T) {
 		{4, 3, "TIMEOUT", nil, nil},                      // 无通知渠道
 		{5, 6, "LOST", nil, 555},                         // Issue-only
 		{6, 3, "TIMEOUT", "email-only@example.com", nil}, // email-only
+		{7, 1, "TIMEOUT", "brief1@example.com", nil},    // 仅失败 1 次未达告警门槛，恢复不发通知
+		{8, 2, "TIMEOUT", nil, 888},                    // 仅失败 2 次未达告警门槛，恢复不发通知
 	} {
 		seed(t, d, c.id, c.status, "")
 		if err := d.Exec("UPDATE webs SET refail=?, email=?, issue=?, name=?, link=? WHERE id=?", c.refail, c.email, c.issue, "n", "https://example.com", c.id).Error; err != nil {
@@ -308,6 +310,8 @@ func TestWriteVerdictsReturnsRecoveredTargets(t *testing.T) {
 		{SiteID: 4, Status: "RUN"},
 		{SiteID: 5, Status: "RUN"},
 		{SiteID: 6, Status: "RUN"},
+		{SiteID: 7, Status: "RUN"},
+		{SiteID: 8, Status: "RUN"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -318,7 +322,9 @@ func TestWriteVerdictsReturnsRecoveredTargets(t *testing.T) {
 	if len(recovered) != 3 || recovered[0].SiteID != 1 || recovered[0].Issue != 111 || recovered[1].SiteID != 5 || recovered[1].Email != "" || recovered[2].SiteID != 6 || recovered[2].Issue != 0 || recovered[2].Email != "email-only@example.com" {
 		t.Fatalf("应收集双渠道、Issue-only、email-only 三种恢复目标，不收集持续RUN/WAIT/无渠道：%+v", recovered)
 	}
-	if got := refailOf(t, d, 1); got != 0 {
-		t.Errorf("恢复后 refail 应归零，得到 %d", got)
+	for _, id := range []int{1, 7, 8} {
+		if got := refailOf(t, d, id); got != 0 {
+			t.Errorf("站点 %d 恢复后 refail 应归零，得到 %d", id, got)
+		}
 	}
 }
